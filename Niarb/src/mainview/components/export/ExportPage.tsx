@@ -12,7 +12,6 @@ import {
 import { PageLayout } from '../layout/PageLayout';
 import { InfoCard } from '../common/Tooltip';
 import { useAppStore } from '../../stores/appStore';
-import { useProvenanceStore } from '../../stores/provenanceStore';
 import { api } from '../../services/api';
 import type { ExportConfig } from '../../types';
 
@@ -133,7 +132,6 @@ const EXPORT_OPTIONS: ExportOption[] = [
 export function ExportPage() {
   const { analysisResults, setCurrentPage, addNotification, backendStatus } =
     useAppStore();
-  const recordAction = useProvenanceStore((s) => s.recordAction);
 
   const [selectedFormat, setSelectedFormat] = useState<ExportConfig['format'] | null>(null);
   const [options, setOptions] = useState<Record<string, boolean>>({});
@@ -188,17 +186,6 @@ export function ExportPage() {
       });
 
       setDownloadUrl(result.download_url);
-      recordAction({
-        kind: 'export',
-        title: 'Export',
-        format: String(selectedFormat),
-        options: {
-          includeVisualizations: options.includeVisualizations ?? true,
-          include3DSnapshots: options.include3DSnapshots ?? true,
-          includeStatistics: options.includeStatistics ?? true,
-          includeSummary: options.includeSummary ?? true,
-        },
-      });
       addNotification('success', `Export ready: ${result.filename}`);
     } catch (err) {
       addNotification('error', `Export failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
@@ -230,10 +217,10 @@ export function ExportPage() {
       subtitle="Generate reports and export your analysis results"
       actions={
         <button
-          onClick={() => setCurrentPage('dashboard')}
+          onClick={() => setCurrentPage('notebook')}
           className="flex items-center gap-2 px-4 py-2 text-ink-muted bg-surface-2 border border-line rounded-lg hover:bg-surface-3"
         >
-          <ArrowLeft size={16} /> Back to Dashboard
+          <ArrowLeft size={16} /> Back to Notebook
         </button>
       }
     >

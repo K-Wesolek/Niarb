@@ -10,7 +10,7 @@ the bundled-only offline contract used by test_golden_paths.py.
 
 Covers:
   A1  valid non-identity MNI affine + plausible world bbox (all atlases)
-  A3  /atlas/{id}/affine + additive /atlas/{id}/volume fields, JSON-safe
+  A3  /atlas/{id}/affine is JSON-safe and describes the real grid
   A4  MNI coordinate -> region round-trips in real MNI space
   B4  real (non-placeholder) AICHA & NatBrainLab labels, count == volume
 """
@@ -33,7 +33,6 @@ from atlas.manager import (  # noqa: E402
     get_atlas_label_map,
     get_atlas_nifti_path,
     get_atlas_regions,
-    get_atlas_volume_data,
     get_region_at_coordinate,
 )
 
@@ -122,16 +121,20 @@ def test_a3_get_atlas_affine_payload_json_safe(atlas_id):
 
 
 @pytest.mark.parametrize("atlas_id", list(BUNDLED))
-def test_a3_volume_has_additive_spatial_fields(atlas_id):
-    vol = get_atlas_volume_data(atlas_id)
-    assert vol is not None, f"{atlas_id}: no volume"
-    # Original keys preserved (additive contract).
-    assert "volume" in vol and "labels" in vol
-    assert "header" in vol["volume"] and "affine" in vol["volume"]["header"]
-    # New additive keys present + JSON-safe.
-    for k in ("affine", "sform_code", "qform_code", "voxel_size", "world_bbox"):
-        assert k in vol, f"{atlas_id}: volume missing additive '{k}'"
-    json.dumps({k: vol[k] for k in ("affine", "sform_code", "qform_code", "voxel_size", "world_bbox")})
+def test_a3_nifti_and_affine_agree_on_the_grid(atlas_id):
+    """The viewer loads /atlas/{id}/nifti and reads geometry from /affine.
+
+    The old JSON ``/atlas/{id}/volume`` path is retired (TASKS P4b-7), so what
+    matters now is that the served file and the advertised affine describe the
+    same grid -- otherwise an overlay would land in the wrong place."""
+    path = get_atlas_nifti_path(atlas_id, ATLAS_CACHE_DIR)
+    assert path and Path(path).exists(), f"{atlas_id}: no servable NIfTI"
+    img = nib.load(str(path))
+    meta = get_atlas_affine(atlas_id)
+    assert meta is not None
+    assert meta["shape"] == [int(v) for v in img.shape[:3]], f"{atlas_id}: shape mismatch"
+    assert np.allclose(np.asarray(meta["affine"]), img.affine), f"{atlas_id}: affine mismatch"
+    json.dumps(meta)
 
 
 # ----------------------------- A4 -----------------------------
@@ -233,12 +236,12 @@ def test_harvard_oxford_fully_offline(monkeypatch):
 
     labels = get_atlas_label_map("harvard_oxford")
     assert len(labels) == 48
-    assert labels[0] == {"index": 1, "name": "Frontal Pole"}
-    assert labels[-1] == {"index": 48, "name": "Occipital Pole"}
+    # Additive: labels now also carry a "color" for the viewer LUT.
+    assert labels[0]["index"] == 1 and labels[0]["name"] == "Frontal Pole"
+    assert labels[-1]["index"] == 48 and labels[-1]["name"] == "Occipital Pole"
+    assert len(labels[0]["color"]) == 3
 
-    # Volume + nifti path + affine all resolve offline.
-    vol = get_atlas_volume_data("harvard_oxford")
-    assert vol and vol["volume"]["header"]["dims"] == [3, 91, 109, 91]
+    # Nifti path + affine both resolve offline.
     path = get_atlas_nifti_path("harvard_oxford", ATLAS_CACHE_DIR)
     assert path and Path(path).exists()
     aff = get_atlas_affine("harvard_oxford")

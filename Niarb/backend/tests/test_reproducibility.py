@@ -145,14 +145,13 @@ def _build_full_session() -> Session:
              params={"method": "correlation", "threshold": 0.3,
                      "atlas_path": "/bk/aal.nii.gz"},
              inputs=["/r/pp.nii.gz"], why="estimate FC")
-    s.append("analysis", "data_op", "SVM classification groupA vs groupB",
-             params={"algorithm": "svm",
-                     "parameters": {"cross_validation": 4, "C": 1.0, "kernel": "rbf"},
-                     "dataset_files": ["/g/a1.nii.gz", "/g/b1.nii.gz",
-                                       "/g/a2.nii.gz", "/g/b2.nii.gz"],
-                     "groups": ["groupA", "groupB"], "labels": [0, 1, 0, 1]},
-             inputs=["/g/a1.nii.gz", "/g/b1.nii.gz", "/g/a2.nii.gz", "/g/b2.nii.gz"],
-             why="discriminate groups")
+    s.append("analysis", "data_op", "Graph measures on the FC matrix",
+             params={"algorithm": "graph_measures",
+                     "parameters": {"method": "correlation", "threshold": 0.4},
+                     "dataset_files": ["/r/pp.nii.gz"],
+                     "atlas_path": "/bk/aal.nii.gz"},
+             inputs=["/r/pp.nii.gz"],
+             why="describe network topology")
     return s
 
 
@@ -162,7 +161,7 @@ def test_markdown_contains_labels_and_params():
     assert "Niarb Lab Notebook" in md
     assert "Load bundled 4D fMRI" in md
     assert "Preprocessing chain: motion_correction" in md
-    assert "SVM classification groupA vs groupB" in md
+    assert "Graph measures on the FC matrix" in md
     assert "fwhm" in md and "highpass_cutoff" in md
     # UI rendered as inline narrative, not a code step
     assert "→ Switched viewer to 3D, enabled AAL overlay" in md
@@ -192,10 +191,18 @@ def test_script_compiles_and_has_key_calls():
     s = _build_full_session()
     src = codegen.to_script(s)
     compile(src, "<generated>", "exec")
-    for needle in ("gaussian_filter", "sosfiltfilt", "center_of_mass",
-                   "NiftiLabelsMasker", "np.corrcoef", "cross_val_predict",
-                   "StratifiedKFold", "# (UI)"):
+    # Phase 1a: preprocessing steps are emitted as calls into Niarb's own
+    # pipeline rather than hand-copied reimplementations, so the script can
+    # never reproduce a different algorithm from the one the app ran.
+    for needle in ("run_preprocessing_pipeline", "NIARB_BACKEND",
+                   "'motion_correction'", "'spatial_smoothing'",
+                   "'temporal_filtering'",
+                   "NiftiLabelsMasker", "np.corrcoef", "# (UI)"):
         assert needle in src, needle
+    # The old hand-copied numeric cores must be gone — they were the thing
+    # that silently drifted away from the real implementation.
+    for stale in ("center_of_mass", "_com_ref"):
+        assert stale not in src, stale
 
 
 def test_shell_runner_is_well_formed():
@@ -332,8 +339,8 @@ def test_generated_notebook_for_gpa_has_key_calls(tmp_path):
     code_src = "\n".join(
         "".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"
     )
-    assert "gaussian_filter" in code_src
-    assert "sosfiltfilt" in code_src
-    assert "center_of_mass" in code_src
+    assert "run_preprocessing_pipeline" in code_src
+    assert "'motion_correction'" in code_src
+    assert "'spatial_smoothing'" in code_src
     assert "NiftiLabelsMasker" in code_src
     assert "np.corrcoef" in code_src

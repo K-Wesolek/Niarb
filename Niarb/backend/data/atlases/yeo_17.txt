@@ -1,0 +1,17 @@
+1	Visual Central	#781286
+2	Visual Peripheral	#ff0000
+3	Somatomotor A	#4682b4
+4	Somatomotor B	#2acca4
+5	Dorsal Attention A	#4a9b3c
+6	Dorsal Attention B	#00760e
+7	Salience / Ventral Attention A	#c43afa
+8	Salience / Ventral Attention B	#ff98d5
+9	Limbic B (OFC)	#dcf8a4
+10	Limbic A (Temporal Pole)	#7a8732
+11	Control C	#778cb0
+12	Control A	#e69422
+13	Control B	#87324a
+14	Temporal Parietal	#0c30ff
+15	Default D (Auditory)	#000082
+16	Default C	#ffff00
+17	Default A	#cd3e4e

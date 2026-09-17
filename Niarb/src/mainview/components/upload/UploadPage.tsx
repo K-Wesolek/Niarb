@@ -3,7 +3,6 @@ import { Upload, FileText, X, Eye, ArrowRight, FolderOpen, AlertCircle, Table, U
 import { PageLayout } from '../layout/PageLayout';
 import { InfoCard } from '../common/Tooltip';
 import { useAppStore } from '../../stores/appStore';
-import { useProvenanceStore } from '../../stores/provenanceStore';
 import { loadNiftiFile } from '../../services/niftiLoader';
 import { cacheFile, clearFileCache } from '../../services/fileCache';
 import { api } from '../../services/api';
@@ -12,7 +11,6 @@ import type { DatasetFile } from '../../types';
 export function UploadPage() {
   const { dataset, addFiles, removeFile, clearAllFiles, updateFile, setActiveVolume, setCurrentPage, addNotification, backendStatus } =
     useAppStore();
-  const recordAction = useProvenanceStore((s) => s.recordAction);
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [groupAssignment, setGroupAssignment] = useState<Record<string, string>>({});
@@ -61,12 +59,6 @@ export function UploadPage() {
             };
           });
           addFiles(newFiles);
-          recordAction({
-            kind: 'dataset_loaded',
-            title: `Sample loaded: ${sample.name}`,
-            fileCount: newFiles.length,
-            formats: ['nifti'],
-          });
           addNotification('success', `Loaded ${newFiles.length} files from sample "${sample.name}" (groups: ${result.groups.join(', ')}).`);
         } else {
           const name = result.path.split('/').pop() || sample.name;
@@ -94,12 +86,6 @@ export function UploadPage() {
             };
           } catch {/* non-fatal — file still usable for backend */}
           addFiles([datasetFile]);
-          recordAction({
-            kind: 'dataset_loaded',
-            title: `Sample loaded: ${sample.name}`,
-            fileCount: 1,
-            formats: ['nifti'],
-          });
           addNotification('success', `Loaded sample "${sample.name}".`);
         }
       } catch (err) {
@@ -108,7 +94,7 @@ export function UploadPage() {
         setLoadingSampleId(null);
       }
     },
-    [addFiles, addNotification, recordAction],
+    [addFiles, addNotification],
   );
 
   const handleFetchRicher = useCallback(async () => {
@@ -397,12 +383,6 @@ export function UploadPage() {
 
     setLoadingProgress({ current: filesWithGroups.length, total: filesWithGroups.length, fileName: '', startTime });
     addFiles(newFiles);
-    recordAction({
-      kind: 'dataset_loaded',
-      title: 'Dataset loaded',
-      fileCount: newFiles.length,
-      formats: [...new Set(newFiles.map((f) => f.format))],
-    });
     const loadedCount = newFiles.filter((f) => f.loaded).length;
     const skippedCount = newFiles.length - loadedCount;
     const groups = [...new Set(newFiles.map((f) => f.group).filter(Boolean))];
@@ -424,11 +404,13 @@ export function UploadPage() {
       const g = selectedFiles.some((s) => s.id === f.id) ? bulkGroup.trim() : f.group;
       if (g) groupCounts[g] = (groupCounts[g] || 0) + 1;
     });
-    recordAction({
+    // The backend records file loads itself; group assignment is UI-only, so it
+    // is pushed to the session explicitly or it would vanish from the record.
+    void api.sessionRecordAction({
       kind: 'groups_assigned',
-      title: 'Groups assigned',
-      groups: Object.entries(groupCounts).map(([name, count]) => ({ name, count })),
-    });
+      label: 'Groups assigned',
+      params: { groups: groupCounts },
+    }).catch(() => {/* offline: the notebook simply will not list this step */});
     addNotification('info', `Assigned "${bulkGroup}" to ${selectedFiles.length} ungrouped files`);
     setBulkGroup('');
   };

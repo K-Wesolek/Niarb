@@ -3,6 +3,27 @@
  * Communicates with FastAPI server via HTTP REST + WebSocket
  */
 
+import type {
+  DenoisingApplicable,
+  DenoisingQcResult,
+  DenoisingRunConfig,
+  DenoisingStatus,
+  QcResult,
+  SessionAction,
+  SurfaceLabels,
+} from '../types';
+
+/**
+ * A denoising request the backend refused, carrying the reason code so the UI
+ * can focus the field that needs fixing (SPEC-DENOISING §3.2).
+ */
+export class DenoisingRequestError extends Error {
+  constructor(public code: string, message: string) {
+    super(message);
+    this.name = 'DenoisingRequestError';
+  }
+}
+
 const API_BASE = 'http://localhost:8645';
 const WS_BASE = 'ws://localhost:8645';
 
@@ -160,6 +181,8 @@ class BackendAPI {
     steps: string[];
     parameters: Record<string, Record<string, number | string | boolean>>;
     output_dir?: string;
+    /** Phase 1b: steps the user ticked "run quality check after this step". */
+    qc_steps?: string[];
   }): Promise<{ task_id: string }> {
     const res = await fetchWithTimeout(`${API_BASE}/preprocessing/run`, {
       method: 'POST',
@@ -217,7 +240,20 @@ class BackendAPI {
       message: string;
       output_path?: string;
       metrics?: Record<string, number>;
+      /** Phase 1a extended contract (SPEC-PREPROCESSING §2.0). */
+      sidecars?: Array<{ kind: string; path: string; tissue?: string }>;
+      changed?: { metric: string; value: number | null; identical: boolean } | null;
+      note?: string;
+      limitations?: string[];
+      report_only?: boolean;
+      has_preview?: boolean;
+      skip_reason?: string;
+      /** Phase 1b quality check (SPEC-QC §6). */
+      has_qc?: boolean;
+      qc_status?: 'pending' | 'ok' | 'failed' | 'skipped';
     }>;
+    modalities?: Record<string, unknown>;
+    sidecars?: Array<{ kind: string; path: string; step: string; file?: string; size_bytes?: number }>;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/preprocessing/status/${taskId}`);
     if (!res.ok) throw new Error('Failed to get preprocessing status');
@@ -320,37 +356,51 @@ class BackendAPI {
     return res.json();
   }
 
-  getAtlasNiftiUrl(atlasId: string): string {
-    return `${API_BASE}/atlas/${atlasId}/nifti`;
+  getAtlasNiftiUrl(atlasId: string, threshold?: number | null): string {
+    const q = threshold != null ? `?threshold=${Math.round(threshold)}` : '';
+    return `${API_BASE}/atlas/${atlasId}/nifti${q}`;
   }
 
-  async getAtlasLabels(atlasId: string): Promise<Array<{ index: number; name: string }>> {
+  /** Whether this atlas can be re-segmented at a user-chosen threshold, and
+   *  how many of its regions still have voxels there. Passing `threshold`
+   *  measures it for that value — at 75 % eleven Harvard-Oxford regions are
+   *  gone, and the slider has to say so. */
+  async getAtlasThresholdInfo(
+    atlasId: string,
+    threshold?: number | null,
+  ): Promise<{
+    atlas_id: string;
+    supports_threshold: boolean;
+    threshold: number | null;
+    n_regions_total: number | null;
+    n_regions_present: number | null;
+    missing_regions: string[];
+    default_threshold: number | null;
+    min_threshold: number | null;
+    max_threshold: number | null;
+    reason: string | null;
+  }> {
+    const q = threshold != null ? `?threshold=${Math.round(threshold)}` : '';
+    const res = await fetchWithTimeout(
+      `${API_BASE}/atlas/${encodeURIComponent(atlasId)}/threshold-info${q}`,
+      { timeout: LONG_TIMEOUT },
+    );
+    if (!res.ok) throw new Error('Failed to get atlas threshold info');
+    return res.json();
+  }
+
+  async getAtlasLabels(
+    atlasId: string,
+  ): Promise<Array<{ index: number; name: string; color: [number, number, number] }>> {
     const res = await fetchWithTimeout(`${API_BASE}/atlas/${atlasId}/labels`);
     if (!res.ok) throw new Error('Failed to get atlas labels');
     return res.json();
   }
 
-  async getAtlasVolume(atlasId: string): Promise<{
-    volume: import('../types').NiftiVolume | null;
-    labels: Array<{ index: number; name: string }>;
-  }> {
-    const res = await fetchWithTimeout(`${API_BASE}/atlas/${atlasId}/volume`, { timeout: LONG_TIMEOUT });
-    if (!res.ok) throw new Error('Failed to get atlas volume');
-    const result = await res.json();
-    // Convert plain JSON array to Float32Array (JSON parse produces regular arrays)
-    if (result.volume?.data && !(result.volume.data instanceof Float32Array)) {
-      result.volume.data = new Float32Array(result.volume.data);
-    }
-    // Ensure affine is a proper 2D array
-    if (result.volume?.header?.affine && !Array.isArray(result.volume.header.affine[0])) {
-      // Flatten 1D affine to 4x4
-      const flat = result.volume.header.affine;
-      result.volume.header.affine = [
-        flat.slice(0, 4), flat.slice(4, 8), flat.slice(8, 12), flat.slice(12, 16),
-      ];
-    }
-    return result;
-  }
+  /* NOTE: getAtlasVolume() is gone (TASKS P4b-7). It fetched the whole
+     parcellation as a JSON int array for the retired canvas viewer; NiiVue
+     loads getAtlasNiftiUrl() natively and getAtlasAffine() carries the
+     geometry, so nothing needs the megabytes of JSON any more. */
 
   async getBrainMesh(atlasId?: string): Promise<{
     vertices: number[];
@@ -363,6 +413,51 @@ class BackendAPI {
       : `${API_BASE}/brain-mesh`;
     const res = await fetchWithTimeout(url, { timeout: LONG_TIMEOUT });
     if (!res.ok) throw new Error('Failed to get brain mesh');
+    return res.json();
+  }
+
+  /**
+   * Per-vertex atlas labels on the bundled fsaverage5 surface (TASKS P5-1).
+   *
+   * `hemi=both` concatenates left then right, which is exactly the vertex
+   * order `getBrainMesh()` returns — so the 2.1 MB geometry is fetched once
+   * and switching atlas costs ~30 KB of labels.
+   */
+  async getSurfaceLabels(
+    atlasId: string,
+    hemi: 'left' | 'right' | 'both' = 'both',
+  ): Promise<SurfaceLabels> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/surface/labels?atlas=${encodeURIComponent(atlasId)}&hemi=${hemi}`,
+      { timeout: LONG_TIMEOUT },
+    );
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(
+        (detail && (detail.detail as string)) ||
+          `Could not label the surface with '${atlasId}'`,
+      );
+    }
+    return res.json();
+  }
+
+  /**
+   * Hand an allow-listed documentation link to the user's own browser.
+   *
+   * Niarb never fetches it — the backend spawns the platform opener and the
+   * host must be on the backend's allow-list, so this cannot become an
+   * arbitrary-URL launcher.
+   */
+  async openUrl(url: string): Promise<{ opened: boolean; url: string; message?: string }> {
+    const res = await fetchWithTimeout(`${API_BASE}/open-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error((detail && (detail.detail as string)) || 'Could not open that link');
+    }
     return res.json();
   }
 
@@ -528,6 +623,11 @@ class BackendAPI {
       reason?: string;
       default_params: Record<string, number | string | boolean>;
       why?: string;
+      order_hint?: number;
+      /** Non-empty when the step has been relocated (e.g. "denoising_tab"). */
+      moved_to?: string;
+      /** True for retired ids kept only so old sessions replay honestly. */
+      hidden?: boolean;
     }>;
     recommended_pipeline: string[];
   }> {
@@ -535,6 +635,20 @@ class BackendAPI {
       `${API_BASE}/preprocessing/applicable?path=${encodeURIComponent(filePath)}`,
     );
     if (!res.ok) throw new Error('Failed to query step applicability');
+    return res.json();
+  }
+
+  /**
+   * Phase 1a: the extra artefacts a preprocessing run produced (brain masks,
+   * bias fields, tissue probability maps, motion parameters, transforms).
+   */
+  async getPreprocessingSidecars(taskId: string): Promise<{
+    files: Array<{ kind: string; path: string; step: string; file?: string; size_bytes?: number; tissue?: string }>;
+  }> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/preprocessing/sidecars/${encodeURIComponent(taskId)}`,
+    );
+    if (!res.ok) throw new Error('Failed to fetch preprocessing sidecars');
     return res.json();
   }
 
@@ -550,6 +664,92 @@ class BackendAPI {
     );
     if (res.status === 404) return null;
     if (!res.ok) throw new Error('Failed to fetch preview');
+    return res.json();
+  }
+
+  // ===== Quality checks (Phase 1b, SPEC-QC) =====
+
+  /** Which steps have a genuinely meaningful quality check, and why not when they don't. */
+  async getQcApplicable(): Promise<{
+    steps: Array<{
+      step: string;
+      has_qc: boolean;
+      title?: string;
+      what_it_checks?: string;
+      plots?: string[];
+      reason?: string;
+    }>;
+  }> {
+    const res = await fetchWithTimeout(`${API_BASE}/qc/applicable`);
+    if (!res.ok) throw new Error('Failed to query quality-check applicability');
+    return res.json();
+  }
+
+  /** The QCResult for one executed step; null when no QC was run for it. */
+  async getPreprocessingQc(taskId: string, stepId: string): Promise<QcResult | null> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/preprocessing/qc/${encodeURIComponent(taskId)}/${encodeURIComponent(stepId)}`,
+      { timeout: LONG_TIMEOUT },
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('Failed to fetch the quality check');
+    return res.json();
+  }
+
+  // ===== Denoising (Phase 2, docs/repolish/SPEC-DENOISING.md §8) =====
+
+  /** What the Denoising tab may offer for this file, and why not when it may not. */
+  async getDenoisingApplicable(filePath: string): Promise<DenoisingApplicable> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/denoising/applicable?path=${encodeURIComponent(filePath)}`,
+    );
+    if (!res.ok) throw new Error('Failed to inspect this file for denoising');
+    return res.json();
+  }
+
+  /**
+   * Start a denoising run.
+   *
+   * The backend answers 422 with a machine-readable code (`tr_required`,
+   * `too_short`, `nyquist`, `band_order`, `not_4d`) plus a plain-language
+   * message when the request cannot be honoured — that is the whole point of
+   * the guards, so it is surfaced as a typed rejection rather than swallowed.
+   */
+  async runDenoising(config: DenoisingRunConfig): Promise<{ task_id: string }> {
+    const res = await fetchWithTimeout(`${API_BASE}/denoising/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+      timeout: LONG_TIMEOUT,
+    });
+    if (res.status === 422) {
+      const body = await res.json().catch(() => ({}));
+      const detail = (body?.detail ?? {}) as { error?: string; message?: string };
+      throw new DenoisingRequestError(
+        detail.error || 'invalid_request',
+        detail.message || 'This denoising request cannot be run on this file.',
+      );
+    }
+    if (!res.ok) throw new Error('Failed to start denoising');
+    return res.json();
+  }
+
+  async getDenoisingStatus(taskId: string): Promise<DenoisingStatus> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/denoising/status/${encodeURIComponent(taskId)}`,
+    );
+    if (!res.ok) throw new Error('Failed to fetch denoising status');
+    return res.json();
+  }
+
+  /** The QCResult plus the per-frame "why was this thrown out" explanations. */
+  async getDenoisingQc(taskId: string): Promise<DenoisingQcResult | null> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/denoising/qc/${encodeURIComponent(taskId)}`,
+      { timeout: LONG_TIMEOUT },
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('Failed to fetch the denoising quality check');
     return res.json();
   }
 
@@ -583,9 +783,50 @@ class BackendAPI {
     return res.json();
   }
 
-  async sessionEvents(): Promise<Array<Record<string, unknown>>> {
+  async sessionEvents(): Promise<SessionAction[]> {
     const res = await fetchWithTimeout(`${API_BASE}/session/events`, { timeout: 5_000 });
     if (!res.ok) throw new Error('Failed to fetch session events');
+    return res.json();
+  }
+
+  /** Blocks the user hid. Kept server-side so the record is never falsified. */
+  async sessionRemovedEvents(): Promise<SessionAction[]> {
+    const res = await fetchWithTimeout(`${API_BASE}/session/events/removed`, { timeout: 5_000 });
+    if (!res.ok) throw new Error('Failed to fetch hidden session events');
+    return res.json();
+  }
+
+  /** Hide one block (P3-5). It is recoverable via sessionRestoreEvent. */
+  async sessionDeleteEvent(actionId: string): Promise<{ ok: boolean; action_count: number; removed_count: number }> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/session/events/${encodeURIComponent(actionId)}`,
+      { method: 'DELETE' },
+    );
+    if (!res.ok) throw new Error('Failed to remove the block');
+    return res.json();
+  }
+
+  async sessionRestoreEvent(actionId: string): Promise<{ ok: boolean; action_count: number; removed_count: number }> {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/session/events/${encodeURIComponent(actionId)}/restore`,
+      { method: 'POST' },
+    );
+    if (!res.ok) throw new Error('Failed to restore the block');
+    return res.json();
+  }
+
+  /** Reorder blocks. `ids` must be a permutation of every visible block --
+   *  the backend rejects a partial list rather than dropping the rest. */
+  async sessionReorderEvents(ids: string[]): Promise<{ ok: boolean; order: string[] }> {
+    const res = await fetchWithTimeout(`${API_BASE}/session/events/reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || 'Failed to reorder the notebook');
+    }
     return res.json();
   }
 
@@ -597,6 +838,105 @@ class BackendAPI {
 
   sessionDownloadUrl(kind: 'log.md' | 'notebook.ipynb' | 'script.py' | 'script.sh'): string {
     return `${API_BASE}/session/${kind}`;
+  }
+
+  // ===== Bundled MNI152 template (TASKS P4b-6) =====
+
+  /** URL of the bundled MNI152 2 mm anatomy, for NiiVue to load directly. */
+  getTemplateUrl(): string {
+    return `${API_BASE}/template/mni152`;
+  }
+
+  /** What the bundled template is — shape, voxel size, and the honest caveat. */
+  async getTemplateInfo(): Promise<{
+    id: string;
+    name: string;
+    path: string;
+    shape: number[];
+    voxel_size: number[];
+    space: string;
+    note: string;
+  }> {
+    const res = await fetchWithTimeout(`${API_BASE}/template/mni152/info`);
+    if (!res.ok) throw new Error('MNI152 template is not bundled with this build');
+    return res.json();
+  }
+
+  // ===== Region x region connectivity over an atlas (TASKS P4b-5) =====
+
+  async atlasConnectivity(config: {
+    file_path: string;
+    atlas_id: string;
+    threshold?: number | null;
+    kind?: string;
+    split_hemispheres?: boolean;
+    resampling_target?: 'data' | 'labels';
+    confounds_tsv?: string | null;
+    edge_threshold?: number;
+  }): Promise<AtlasConnectivityResult> {
+    const res = await fetchWithTimeout(`${API_BASE}/analysis/atlas-connectivity`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+      timeout: LONG_TIMEOUT,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || 'Region x region connectivity failed');
+    }
+    return res.json();
+  }
+
+  // ===== ROI definition (sphere / atlas parcel) =====
+
+  async defineRoi(config: {
+    file_path: string;
+    source: 'sphere' | 'atlas';
+    name?: string;
+    center_ijk?: [number, number, number];
+    center_mni?: [number, number, number];
+    radius_mm?: number;
+    atlas_id?: string;
+    label_value?: number;
+    region_name?: string;
+  }): Promise<RoiDefinition> {
+    const res = await fetchWithTimeout(`${API_BASE}/analysis/roi/define`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+      timeout: LONG_TIMEOUT,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || 'ROI definition failed');
+    }
+    return res.json();
+  }
+
+  async roiToRoi(config: {
+    file_path: string;
+    rois: Array<{ name: string; mask_path: string }>;
+  }): Promise<{
+    names: string[];
+    matrix: number[][];
+    pairs: Array<{ a: string; b: string; r: number }>;
+    n_timepoints: number;
+    tr_s: number | null;
+    warnings?: string[];
+    plots?: Record<string, string>;
+    task_id?: string;
+  }> {
+    const res = await fetchWithTimeout(`${API_BASE}/analysis/roi-to-roi`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+      timeout: LONG_TIMEOUT,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || 'ROI-to-ROI correlation failed');
+    }
+    return res.json();
   }
 
   // ===== Atlas affine (WP4) =====
@@ -613,6 +953,49 @@ class BackendAPI {
     if (!res.ok) throw new Error('Failed to get atlas affine');
     return res.json();
   }
+}
+
+/** What POST /analysis/atlas-connectivity returns. `n_regions_retained` is
+ *  never cosmetic: NiftiLabelsMasker drops parcels that fall outside the
+ *  functional grid, and the user has to be told which ones. */
+export interface AtlasConnectivityResult {
+  atlas_id: string;
+  atlas_name: string;
+  kind: string;
+  labels: string[];
+  label_values: number[];
+  matrix: number[][];
+  n_regions_total: number;
+  n_regions_retained: number;
+  dropped_regions: string[];
+  n_timepoints: number;
+  split_hemispheres: boolean;
+  resampling_target: string;
+  centroids: Record<string, [number, number, number]>;
+  task_id: string;
+  plot_url: string;
+  csv_url: string;
+  note: string;
+  edge_threshold: number;
+  threshold: number | null;
+}
+
+/** What POST /analysis/roi/define returns. */
+export interface RoiDefinition {
+  name: string;
+  source: string;
+  mask_path: string;
+  n_voxels: number;
+  volume_mm3: number;
+  center_ijk: [number, number, number];
+  center_mni: [number, number, number];
+  radius_mm: number | null;
+  atlas_id: string | null;
+  label_value: number | null;
+  region_name: string | null;
+  note: string;
+  n_flat_voxels?: number;
+  timeseries_variance?: number;
 }
 
 export const api = new BackendAPI();

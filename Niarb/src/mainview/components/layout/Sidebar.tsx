@@ -5,23 +5,44 @@ import {
   Upload,
   Settings2,
   Brain,
-  FlaskConical,
-  LayoutDashboard,
   Download,
   ChevronLeft,
   ChevronRight,
   Activity,
   ScrollText,
+  Waves,
+  GraduationCap,
+  BookOpen,
 } from 'lucide-react';
 
-const navItems: { page: AppPage; label: string; icon: React.ComponentType<{ size?: number }> ; description: string }[] = [
+type NavItem = {
+  page: AppPage;
+  label: string;
+  icon: React.ComponentType<{ size?: number }>;
+  description: string;
+};
+
+/** The workflow, in the order it is meant to be walked. */
+const workflowNav: NavItem[] = [
   { page: 'upload', label: 'Upload', icon: Upload, description: 'Import fMRI data' },
   { page: 'preprocessing', label: 'Preprocessing', icon: Settings2, description: 'Clean & prepare data' },
+  { page: 'denoising', label: 'Denoising', icon: Waves, description: 'Filter & scrub the time series' },
   { page: 'visualization', label: 'Visualize', icon: Brain, description: '2D/3D brain viewer' },
-  { page: 'analysis', label: 'Analysis', icon: FlaskConical, description: 'ML & statistics' },
-  { page: 'notebook', label: 'Notebook', icon: ScrollText, description: 'Reproducible log' },
-  { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, description: 'Results overview' },
+  { page: 'notebook', label: 'Notebook', icon: ScrollText, description: 'Analyse & record every step' },
   { page: 'export', label: 'Export', icon: Download, description: 'Reports & sharing' },
+];
+
+/**
+ * Below the line: not workflow steps.
+ *
+ * Neither touches the user's data, neither records anything, and neither can
+ * be "done" — so they are kept out of the PipelineBar stages and separated
+ * here, rather than reading as a seventh and eighth thing to complete
+ * (RESEARCH §7).
+ */
+const eduNav: NavItem[] = [
+  { page: 'edu3d', label: 'Edu 3D Brain', icon: GraduationCap, description: 'Explore regions & networks' },
+  { page: 'resources', label: 'Resources', icon: BookOpen, description: 'FSL, SPM, fMRIPrep & more' },
 ];
 
 export function Sidebar() {
@@ -30,10 +51,15 @@ export function Sidebar() {
 
   // WP2: nav transitions are UI-only events the backend can't observe.
   // Fire-and-forget — never block the route change.
+  //
+  // The two pages below the separator are exempt: they touch no data, so
+  // "Navigated to edu3d" in the reproducible notebook would be noise between
+  // the steps that actually changed a file (TASKS P5-4).
   const handleNavigate = (page: AppPage) => {
     if (page === currentPage) return;
     setCurrentPage(page);
-    if (backendStatus.connected) {
+    const recordable = !eduNav.some((item) => item.page === page);
+    if (backendStatus.connected && recordable) {
       api.sessionRecordAction({
         kind: 'page_navigate',
         label: `Navigated to ${page}`,
@@ -41,6 +67,27 @@ export function Sidebar() {
       }).catch(() => {/* silent */});
     }
   };
+
+  const renderNav = ({ page, label, icon: Icon, description }: NavItem) => (
+    <button
+      key={page}
+      onClick={() => handleNavigate(page)}
+      className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
+        currentPage === page
+          ? 'bg-accent-soft text-accent-text border-l-2 border-accent'
+          : 'text-ink-muted hover:bg-surface-3 hover:text-ink border-l-2 border-transparent'
+      }`}
+      title={sidebarCollapsed ? `${label}: ${description}` : undefined}
+    >
+      <Icon size={20} />
+      {!sidebarCollapsed && (
+        <div>
+          <div className="text-sm font-medium">{label}</div>
+          <div className="text-xs text-ink-muted">{description}</div>
+        </div>
+      )}
+    </button>
+  );
 
   return (
     <aside
@@ -60,27 +107,16 @@ export function Sidebar() {
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 py-4">
-        {navItems.map(({ page, label, icon: Icon, description }) => (
-          <button
-            key={page}
-            onClick={() => handleNavigate(page)}
-            className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
-              currentPage === page
-                ? 'bg-accent-soft text-accent-text border-l-2 border-accent'
-                : 'text-ink-muted hover:bg-surface-3 hover:text-ink border-l-2 border-transparent'
-            }`}
-            title={sidebarCollapsed ? `${label}: ${description}` : undefined}
-          >
-            <Icon size={20} />
-            {!sidebarCollapsed && (
-              <div>
-                <div className="text-sm font-medium">{label}</div>
-                <div className="text-xs text-ink-muted">{description}</div>
-              </div>
-            )}
-          </button>
-        ))}
+      <nav className="flex-1 py-4 overflow-y-auto">
+        {workflowNav.map((item) => renderNav(item))}
+
+        <div className="border-t border-line my-2" role="separator" />
+        {!sidebarCollapsed && (
+          <p className="px-4 pb-1 text-[10px] uppercase tracking-wide text-ink-muted">
+            Learn
+          </p>
+        )}
+        {eduNav.map((item) => renderNav(item))}
       </nav>
 
       {/* Backend Status */}

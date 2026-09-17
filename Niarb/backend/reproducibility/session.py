@@ -66,6 +66,13 @@ class Action:
     outputs: list = field(default_factory=list)
     metrics: dict = field(default_factory=dict)
     status: str = "ok"
+    # P3-1: the REAL results of this operation, ready to be printed as notebook
+    # cell outputs (figures, measured-value tables, printed lines). See
+    # reproducibility/outputs.py for the record schema.
+    outputs_rich: list = field(default_factory=list)
+    # P3-2: the exact library call that produced this action. Empty when the
+    # per-kind emitter in codegen.py is already the faithful reproduction.
+    code: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -85,6 +92,8 @@ class Action:
             outputs=d.get("outputs", []) or [],
             metrics=d.get("metrics", {}) or {},
             status=d.get("status", "ok"),
+            outputs_rich=d.get("outputs_rich", []) or [],
+            code=d.get("code", "") or "",
         )
 
 
@@ -97,6 +106,11 @@ class Session:
     session_id: str
     started_at: str
     actions: list = field(default_factory=list)
+    # P3-5: block editing. A block the user deleted from the Results Overview
+    # is MOVED here, never destroyed — the notebook then says how many blocks
+    # were hidden, so a tidied report can never be mistaken for the full record.
+    removed_actions: list = field(default_factory=list)
+    user_reordered: bool = False
 
     def __post_init__(self) -> None:
         # Re-entrant so persistence (which reads self.* ) can be called while
@@ -128,6 +142,8 @@ class Session:
         metrics: Optional[dict] = None,
         why: Optional[str] = None,
         status: str = "ok",
+        outputs_rich: Optional[list] = None,
+        code: Optional[str] = None,
     ) -> Action:
         """Append a new action and persist the whole session. Thread-safe."""
         with self._lock:
@@ -145,10 +161,62 @@ class Session:
                 outputs=_jsonable(outputs or []),
                 metrics=_jsonable(metrics or {}),
                 status=status,
+                outputs_rich=_jsonable([r for r in (outputs_rich or []) if r]),
+                code=str(code or ""),
             )
             self.actions.append(action)
             self._persist_locked()
             return action
+
+    # ----- block editing (P3-5: the Results Overview is editable) -----
+
+    def _renumber_locked(self) -> None:
+        for i, a in enumerate(self.actions, start=1):
+            a.ordinal = i
+
+    def remove_action(self, action_id: str) -> bool:
+        """Hide one recorded block. Returns False when the id is unknown.
+
+        The action is moved to ``removed_actions`` rather than dropped: the
+        user asked for a tidy report (CLAUDE.md §4.5, "a plot done twice by
+        mistake"), not for the record of what they ran to be falsified.
+        """
+        with self._lock:
+            for i, a in enumerate(self.actions):
+                if a.id == action_id:
+                    self.removed_actions.append(self.actions.pop(i))
+                    self._renumber_locked()
+                    self._persist_locked()
+                    return True
+            return False
+
+    def restore_action(self, action_id: str) -> bool:
+        """Put a hidden block back at the end of the feed."""
+        with self._lock:
+            for i, a in enumerate(self.removed_actions):
+                if a.id == action_id:
+                    self.actions.append(self.removed_actions.pop(i))
+                    self._renumber_locked()
+                    self._persist_locked()
+                    return True
+            return False
+
+    def reorder(self, ids: list) -> bool:
+        """Reorder the visible blocks. ``ids`` must be a permutation of them.
+
+        Returns False (and changes nothing) if it is not — a partial reorder
+        would silently lose steps.
+        """
+        with self._lock:
+            by_id = {a.id: a for a in self.actions}
+            wanted = [str(i) for i in ids]
+            if len(wanted) != len(by_id) or set(wanted) != set(by_id):
+                return False
+            self.actions = [by_id[i] for i in wanted]
+            self.user_reordered = True
+            self._renumber_locked()
+            self._persist_locked()
+            return True
 
     # ----- counts -----
 
@@ -167,6 +235,8 @@ class Session:
             "session_id": self.session_id,
             "started_at": self.started_at,
             "actions": [a.to_dict() for a in self.actions],
+            "removed_actions": [a.to_dict() for a in self.removed_actions],
+            "user_reordered": bool(self.user_reordered),
         }
 
     def _persist_locked(self) -> None:
@@ -190,6 +260,9 @@ class Session:
             session_id=d["session_id"],
             started_at=d["started_at"],
             actions=[Action.from_dict(a) for a in d.get("actions", [])],
+            removed_actions=[Action.from_dict(a)
+                             for a in d.get("removed_actions", []) or []],
+            user_reordered=bool(d.get("user_reordered", False)),
         )
         return s
 

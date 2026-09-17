@@ -1,0 +1,7 @@
+1	Visual	#781286
+2	Somatomotor	#4682b4
+3	Dorsal Attention	#00760e
+4	Ventral Attention	#c43afa
+5	Limbic	#dcf8a4
+6	Frontoparietal	#e69422
+7	Default	#cd3e4e

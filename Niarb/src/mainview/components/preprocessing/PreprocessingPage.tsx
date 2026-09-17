@@ -14,141 +14,19 @@ import {
   SkipForward,
   Ban,
   X,
+  Clock,
+  AlertTriangle,
+  FileText,
 } from 'lucide-react';
 import { PageLayout } from '../layout/PageLayout';
 import { InfoCard, Tooltip } from '../common/Tooltip';
 import { ParamTable } from '../common/ParamTable';
 import { useAppStore } from '../../stores/appStore';
-import { useProvenanceStore } from '../../stores/provenanceStore';
 import { api } from '../../services/api';
 import { getCachedFile } from '../../services/fileCache';
-import type { PreprocessingStep, PreprocessingResult } from '../../types';
-
-interface StepConfig {
-  id: PreprocessingStep;
-  name: string;
-  description: string;
-  /** WHY you'd want to run this step — shown in the (i) info panel */
-  whyExplanation: string;
-  /** WHAT happened to the data — shown after step completes */
-  whatHappened: string;
-  parameters: {
-    key: string;
-    label: string;
-    type: 'number' | 'select' | 'boolean';
-    default: number | string | boolean;
-    options?: { value: string; label: string }[];
-    min?: number;
-    max?: number;
-    step?: number;
-    tooltip: string;
-  }[];
-}
-
-const PREPROCESSING_STEPS: StepConfig[] = [
-  {
-    id: 'quality_check',
-    name: 'Quality Check',
-    description: 'Assess data quality (SNR, motion, artifacts)',
-    whyExplanation: 'Why run this? Before doing anything to your data, it\'s really important to check how good it is. If the scan has too much noise or movement, your analysis results won\'t be reliable — no amount of processing can fix a fundamentally bad scan. This step tells you whether the data is worth working with. It\'s optional but highly recommended as the first step. It does NOT change your data at all.',
-    whatHappened: 'We inspected your brain scan for quality issues — signal-to-noise ratio, head motion, and image artifacts. Nothing was modified. This gives you a baseline understanding of your data quality before any processing.',
-    parameters: [],
-  },
-  {
-    id: 'skull_stripping',
-    name: 'Brain Extraction',
-    description: 'Remove non-brain tissue (skull, scalp)',
-    whyExplanation: 'Why run this? The MRI scanner captures your entire head — skull, skin, eyes, everything. But for brain analysis, all that non-brain tissue is just noise that confuses the algorithms. Removing it is almost always necessary before any further analysis. Think of it like cropping a photo to focus on the subject. If you\'re doing brain-only analysis, this is essential.',
-    whatHappened: 'We removed the skull, scalp, and other non-brain tissue from your image — like peeling an egg to get to the brain inside. Now only actual brain tissue remains, which makes all further processing more accurate.',
-    parameters: [],
-  },
-  {
-    id: 'spatial_smoothing',
-    name: 'Spatial Smoothing',
-    description: 'Reduce noise by Gaussian blurring',
-    whyExplanation: 'Why run this? Brain images are inherently noisy — each voxel\'s value bounces around randomly. Smoothing averages nearby voxels together, which dramatically reduces this random noise and makes real brain activity patterns stand out. It\'s recommended for group analyses and most fMRI studies. However, if you need maximum spatial precision (like for surgical planning), you might skip this. The FWHM parameter controls how much blurring to apply.',
-    whatHappened: 'We gently blurred the image using a Gaussian filter to reduce random noise. This makes real brain patterns more visible — like cleaning the lens of a camera. You lose some tiny spatial details but gain much more reliable signal.',
-    parameters: [
-      {
-        key: 'fwhm',
-        label: 'Smoothing (mm)',
-        type: 'number',
-        default: 6,
-        min: 1,
-        max: 20,
-        step: 1,
-        tooltip: 'Full Width at Half Maximum of the Gaussian kernel in mm. 6mm is typical.',
-      },
-    ],
-  },
-  {
-    id: 'normalization',
-    name: 'Normalization to MNI',
-    description: 'Align brain to standard MNI152 template space',
-    whyExplanation: 'Why run this? Every person\'s brain is a slightly different shape and size. To compare brains across people — or to look up which brain region a spot belongs to — everyone\'s brain needs to be in the same coordinate system. This step warps your brain to match a standard template (MNI152). It\'s essential for group studies, atlas-based region identification, and comparing your results to published research.',
-    whatHappened: 'We aligned your brain to the standard MNI152 template — like putting it on a universal map. Now any coordinate in your brain maps to the same anatomical location as in everyone else\'s brain, making comparisons and atlas lookups possible.',
-    parameters: [],
-  },
-  {
-    id: 'motion_correction',
-    name: 'Motion Correction (4D)',
-    description: 'Realign volumes to correct for head movement',
-    whyExplanation: 'Why run this? During a brain scan (especially fMRI which takes minutes), people always move their head at least a little. Even 1-2mm of movement can seriously distort your results — a voxel that was in the motor cortex might shift to a completely different region. This step is critical for any fMRI analysis. For structural (3D) scans, it\'s automatically skipped since there\'s only one timepoint.',
-    whatHappened: 'We corrected for head movements during the scan by realigning every timepoint to a reference volume. The brain now stays perfectly still throughout the entire scan, ensuring consistent measurements over time.',
-    parameters: [
-      {
-        key: 'reference_volume',
-        label: 'Reference',
-        type: 'select',
-        default: 'mean',
-        options: [
-          { value: 'mean', label: 'Mean volume' },
-          { value: 'first', label: 'First volume' },
-          { value: 'middle', label: 'Middle volume' },
-        ],
-        tooltip: 'Which volume to use as alignment reference',
-      },
-    ],
-  },
-  {
-    id: 'temporal_filtering',
-    name: 'Temporal Filtering (4D)',
-    description: 'Remove slow drifts and high-frequency noise',
-    whyExplanation: 'Why run this? The fMRI signal contains a lot of unwanted frequencies — slow drifts from scanner heating, and fast fluctuations from heartbeat and breathing. Brain activity happens at specific frequencies (around 0.01-0.1 Hz), so we filter out everything else. This is important for connectivity analysis and most fMRI studies. For structural (3D) scans, this doesn\'t apply.',
-    whatHappened: 'We filtered out unwanted frequencies from the brain signal — removing slow scanner drifts and fast noise from heartbeat/breathing. Only the frequencies where real brain activity happens were kept, like tuning a radio to the right station.',
-    parameters: [
-      {
-        key: 'highpass_cutoff',
-        label: 'High-pass (s)',
-        type: 'number',
-        default: 128,
-        min: 10,
-        max: 500,
-        step: 10,
-        tooltip: 'High-pass filter cutoff in seconds. 128s is standard.',
-      },
-    ],
-  },
-  {
-    id: 'denoising',
-    name: 'Denoising (4D)',
-    description: 'Remove nuisance signal via confound regression',
-    whyExplanation: 'Why run this? Even after motion correction and filtering, the BOLD time series still carries "nuisance" signal — global drifts and dominant noise components that are not neural. Denoising regresses these out (linear detrend + high-variance / CompCor-style confound components), so that any connectivity or correlation you compute reflects real brain signal rather than shared noise. It\'s recommended before functional-connectivity analysis. For structural (3D) scans it\'s automatically skipped.',
-    whatHappened: 'We removed nuisance variance from the BOLD time series — detrending and regressing out dominant confound components. The signal is now much "quieter" (its temporal variance drops sharply), so correlations between voxels reflect genuine co-activation instead of shared noise.',
-    parameters: [
-      {
-        key: 'n_confounds',
-        label: 'Confound components',
-        type: 'number',
-        default: 5,
-        min: 1,
-        max: 20,
-        step: 1,
-        tooltip: 'How many high-variance (CompCor-style) confound components to regress out. 5 is a sensible default.',
-      },
-    ],
-  },
-];
+import type { PreprocessingStep, PreprocessingResult, QcResult } from '../../types';
+import { PREPROCESSING_STEPS } from './stepCatalog';
+import { QcPanel, QcPlotModal, QcToggle, type QcMeta } from './QcPanel';
 
 /** Format a duration in seconds as "Ss" or "Mm Ss" for compact ETA display. */
 function fmtDuration(seconds: number): string {
@@ -170,7 +48,6 @@ export function PreprocessingPage() {
     backendStatus,
     updateFile,
   } = useAppStore();
-  const recordAction = useProvenanceStore((s) => s.recordAction);
 
   const [batchMode, setBatchMode] = useState(false);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
@@ -213,6 +90,7 @@ export function PreprocessingPage() {
   };
   const [applicableSteps, setApplicableSteps] = useState<Record<string, StepInfo>>({});
   const [detectedModality, setDetectedModality] = useState<string | null>(null);
+  const [detectedTimepoints, setDetectedTimepoints] = useState<number | null>(null);
   const [applicabilityLoading, setApplicabilityLoading] = useState(false);
   const [recommendedPipeline, setRecommendedPipeline] = useState<string[] | null>(null);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
@@ -228,6 +106,38 @@ export function PreprocessingPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [perStepStatusFlags, setPerStepStatusFlags] = useState<Record<string, { has_preview?: boolean; skip_reason?: string }>>({});
 
+  // ===== Phase 1b: opt-in quality checks (SPEC-QC) =====
+  const [qcMeta, setQcMeta] = useState<Record<string, QcMeta>>({});
+  const [qcSteps, setQcSteps] = useState<Set<string>>(new Set());
+  const [qcByStep, setQcByStep] = useState<Record<string, QcResult>>({});
+  const [qcZoom, setQcZoom] = useState<{ url: string; title: string; caption: string } | null>(null);
+  const qcFetchedRef = useRef<Set<string>>(new Set());
+
+  // Which steps can be quality-checked at all, and why not when they cannot.
+  useEffect(() => {
+    if (!backendStatus.connected) return;
+    let cancelled = false;
+    api
+      .getQcApplicable()
+      .then((info) => {
+        if (cancelled) return;
+        const byId: Record<string, QcMeta> = {};
+        for (const m of info.steps) byId[m.step] = m;
+        setQcMeta(byId);
+      })
+      .catch(() => {/* offline — the checkbox simply does not appear */});
+    return () => { cancelled = true; };
+  }, [backendStatus.connected]);
+
+  const toggleQcStep = (stepId: string, next: boolean) => {
+    setQcSteps((prev) => {
+      const s = new Set(prev);
+      if (next) s.add(stepId);
+      else s.delete(stepId);
+      return s;
+    });
+  };
+
   // Fetch applicability + recommended pipeline whenever the chosen file changes
   // (batch mode = use the first file as representative for the modality probe).
   const probeFile = batchMode ? files[0] : files.find((f) => f.id === effectiveFileId);
@@ -237,6 +147,7 @@ export function PreprocessingPage() {
     if (!probePath || !backendStatus.connected) {
       setApplicableSteps({});
       setDetectedModality(null);
+      setDetectedTimepoints(null);
       setRecommendedPipeline(null);
       return;
     }
@@ -249,6 +160,8 @@ export function PreprocessingPage() {
         for (const s of info.steps) byId[s.id] = s;
         setApplicableSteps(byId);
         setDetectedModality(info.modality);
+        const nt = Number((info.detection as Record<string, unknown>)?.n_timepoints);
+        setDetectedTimepoints(Number.isFinite(nt) && nt > 0 ? nt : null);
         setRecommendedPipeline(info.recommended_pipeline);
 
         // Auto-prefill: switch selection to recommended_pipeline; carry over
@@ -467,23 +380,17 @@ export function PreprocessingPage() {
       }
 
       const trimmedOut = outputDir.trim();
+      const requestedQc = steps.filter((s) => qcSteps.has(s) && qcMeta[s]?.has_qc);
       const config = batchMode
-        ? { file_paths: serverPaths, steps, parameters, output_dir: trimmedOut || undefined }
-        : { file_path: serverPaths[0], steps, parameters, output_dir: trimmedOut || undefined };
+        ? { file_paths: serverPaths, steps, parameters, output_dir: trimmedOut || undefined, qc_steps: requestedQc }
+        : { file_path: serverPaths[0], steps, parameters, output_dir: trimmedOut || undefined, qc_steps: requestedQc };
 
       const { task_id } = await api.runPreprocessing(config);
       setCurrentTaskId(task_id);
       setPreviewByStep({});
       setPerStepStatusFlags({});
-
-      steps.forEach((step) => {
-        recordAction({
-          kind: 'preprocessing_run',
-          title: step.replace(/_/g, ' '),
-          step,
-          params: (parameters[step] ?? {}) as Record<string, string | number | boolean>,
-        });
-      });
+      setQcByStep({});
+      qcFetchedRef.current = new Set();
 
       // Poll for progress. A re-entrancy guard skips a tick if the previous
       // request is still in flight, so slow responses (busy backend) never
@@ -520,8 +427,28 @@ export function PreprocessingPage() {
                 metrics: s.metrics,
                 hasPreview: Boolean((s as unknown as Record<string, unknown>).has_preview),
                 skipReason: (s as unknown as Record<string, unknown>).skip_reason as string | undefined,
+                // Phase 1a extended contract.
+                sidecars: s.sidecars,
+                changed: s.changed ?? null,
+                note: s.note,
+                limitations: s.limitations,
+                reportOnly: Boolean(s.report_only),
+                hasQc: Boolean(s.has_qc),
+                qcStatus: s.qc_status,
               }))
             );
+
+            // Phase 1b: pull each finished quality check exactly once.
+            for (const s of status.steps) {
+              const key = String(s.step);
+              const done = s.qc_status === 'ok' || s.qc_status === 'failed';
+              if (!done || qcFetchedRef.current.has(key)) continue;
+              qcFetchedRef.current.add(key);
+              api
+                .getPreprocessingQc(task_id, key)
+                .then((qc) => { if (qc) setQcByStep((prev) => ({ ...prev, [key]: qc })); })
+                .catch(() => { qcFetchedRef.current.delete(key); });
+            }
           }
 
           if (status.status === 'completed' || status.status === 'failed') {
@@ -796,9 +723,57 @@ export function PreprocessingPage() {
                 {result?.status === 'completed' && (
                   <div className="px-3 pb-2 space-y-2">
                     {/* Student-friendly explanation of what happened to the data */}
-                    <div className="bg-signal-pos-soft border border-signal-pos p-3 rounded-lg">
+                    <div className="bg-signal-pos-soft border border-signal-pos p-3 rounded-lg space-y-1.5">
                       <p className="text-xs text-signal-pos leading-relaxed">{step.whatHappened}</p>
+                      {result.note && (
+                        <p className="text-xs text-signal-pos leading-relaxed opacity-90 border-t border-signal-pos/30 pt-1.5">
+                          {result.note}
+                        </p>
+                      )}
                     </div>
+                    {/* Proof the step was not a silent no-op. */}
+                    {result.changed && (
+                      <div className="bg-surface p-2 rounded text-xs text-ink-muted flex items-center gap-2">
+                        <CheckCircle2 size={13} className="text-signal-pos flex-shrink-0" />
+                        <span>
+                          Data verifiably changed &mdash;{' '}
+                          <code className="text-ink">{result.changed.metric}</code>{' '}
+                          = {typeof result.changed.value === 'number' ? result.changed.value.toFixed(4) : 'n/a'}
+                        </span>
+                      </div>
+                    )}
+                    {result.reportOnly && (
+                      <div className="bg-surface p-2 rounded text-xs text-ink-muted">
+                        Report only &mdash; this step measured your data and wrote no new file.
+                      </div>
+                    )}
+                    {result.sidecars && result.sidecars.length > 0 && (
+                      <div className="bg-surface p-2 rounded text-xs text-ink-muted space-y-1">
+                        <div className="flex items-center gap-1.5 font-medium text-ink">
+                          <FileText size={13} /> Extra files written
+                        </div>
+                        {result.sidecars.map((sc) => (
+                          <div key={sc.path} className="flex items-center gap-2">
+                            <span className="text-[10px] uppercase tracking-wide bg-surface-3 px-1.5 py-0.5 rounded">
+                              {sc.tissue ? `${sc.kind} · ${sc.tissue}` : sc.kind}
+                            </span>
+                            <code className="text-[11px] break-all text-ink-muted">{sc.path}</code>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {result.limitations && result.limitations.length > 0 && (
+                      <div className="bg-signal-warn-soft border border-signal-warn p-2 rounded text-xs text-signal-warn">
+                        <div className="flex items-center gap-1.5 font-medium mb-1">
+                          <AlertTriangle size={13} /> What this step cannot do
+                        </div>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {result.limitations.map((l) => (
+                            <li key={l}>{l}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     {result.metrics && (
                       <div className="bg-signal-pos-soft p-2 rounded text-xs text-signal-pos">
                         {Object.entries(result.metrics).map(([key, value]) => (
@@ -815,6 +790,13 @@ export function PreprocessingPage() {
                           {result.outputPath}
                         </code>
                       </div>
+                    )}
+                    {(result.qcStatus === 'pending' || qcByStep[result.step]) && (
+                      <QcPanel
+                        result={qcByStep[result.step]}
+                        loading={result.qcStatus === 'pending' && !qcByStep[result.step]}
+                        onZoom={setQcZoom}
+                      />
                     )}
                   </div>
                 )}
@@ -839,9 +821,37 @@ export function PreprocessingPage() {
 
                 {isExpanded && (
                   <div className="px-3 pb-3 border-t border-line">
-                    <div className="mt-2 mb-2 p-3 bg-accent-soft rounded-lg">
+                    <div className="mt-2 mb-2 p-3 bg-accent-soft rounded-lg space-y-2">
                       <p className="text-xs text-accent leading-relaxed">{step.whyExplanation}</p>
+                      {step.timeNote && (
+                        <p className="text-xs text-accent flex items-center gap-1.5">
+                          <Clock size={12} /> <strong>How long it takes:</strong> {step.timeNote}
+                        </p>
+                      )}
                     </div>
+                    {step.limitations && step.limitations.length > 0 && (
+                      <div className="mb-2 p-3 bg-surface rounded-lg border border-line">
+                        <p className="text-xs font-medium text-ink mb-1 flex items-center gap-1.5">
+                          <AlertTriangle size={12} className="text-signal-warn" /> Honest limits of this step
+                        </p>
+                        <ul className="list-disc pl-4 space-y-0.5 text-xs text-ink-muted">
+                          {step.limitations.map((l) => (
+                            <li key={l}>{l}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <QcToggle
+                      meta={qcMeta[step.id]}
+                      checked={qcSteps.has(step.id)}
+                      disabled={isRunning || notApplicable}
+                      disabledReason={
+                        notApplicable
+                          ? 'This step cannot run on the current data, so there is nothing to check.'
+                          : undefined
+                      }
+                      onChange={(next) => toggleQcStep(step.id, next)}
+                    />
                     {isSelected && step.parameters.length > 0 && (
                       <div className="space-y-2">
                         {step.parameters.map((param) => (
@@ -870,6 +880,25 @@ export function PreprocessingPage() {
                                 onChange={(e) => setStepParams((prev) => ({ ...prev, [step.id]: { ...prev[step.id], [param.key]: Number(e.target.value) } }))}
                                 disabled={isRunning}
                                 className="w-20 px-2 py-1 text-xs border border-line rounded"
+                              />
+                            )}
+                            {param.type === 'text' && (
+                              <input
+                                type="text"
+                                spellCheck={false}
+                                value={String(stepParams[step.id]?.[param.key] ?? param.default)}
+                                onChange={(e) => setStepParams((prev) => ({ ...prev, [step.id]: { ...prev[step.id], [param.key]: e.target.value } }))}
+                                disabled={isRunning}
+                                className="flex-1 px-2 py-1 text-xs border border-line rounded font-mono"
+                              />
+                            )}
+                            {param.type === 'boolean' && (
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stepParams[step.id]?.[param.key] ?? param.default)}
+                                onChange={(e) => setStepParams((prev) => ({ ...prev, [step.id]: { ...prev[step.id], [param.key]: e.target.checked } }))}
+                                disabled={isRunning}
+                                className="w-4 h-4 text-accent rounded"
                               />
                             )}
                           </div>
@@ -967,6 +996,26 @@ export function PreprocessingPage() {
           </div>
         )}
 
+        {/* Honest, measured duration promise before the user commits. A step
+            that takes minutes must never look like a freeze. */}
+        {!isRunning && selectedSteps.size > 0 && (
+          <div className="bg-surface-2 border border-line rounded-xl p-3 space-y-1.5">
+            <p className="text-xs font-medium text-ink flex items-center gap-1.5">
+              <Clock size={13} className="text-accent" /> How long this will take
+            </p>
+            {PREPROCESSING_STEPS.filter((s) => selectedSteps.has(s.id) && !isNotApplicable(s.id) && s.timeNote).map((s) => (
+              <p key={s.id} className="text-xs text-ink-muted">
+                <span className="text-ink">{s.name}:</span> {s.timeNote}
+                {s.id === 'motion_correction' && detectedTimepoints && detectedTimepoints > 1 && (
+                  <> This run has {detectedTimepoints} volumes, so expect roughly{' '}
+                    {fmtDuration(detectedTimepoints * 0.06)}–{fmtDuration(detectedTimepoints * 0.4)};
+                    progress is reported per volume.</>
+                )}
+              </p>
+            ))}
+          </div>
+        )}
+
         {/* Run / Cancel Button + Actions */}
         <div className="flex gap-2">
           {isRunning ? (
@@ -986,6 +1035,9 @@ export function PreprocessingPage() {
             </button>
           )}
         </div>
+
+        {/* Full-size quality-check plot (Phase 1b) */}
+        {qcZoom && <QcPlotModal plot={qcZoom} onClose={() => setQcZoom(null)} />}
 
         {/* Before/After preview modal (WP3) */}
         {previewModal && (

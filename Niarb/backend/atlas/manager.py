@@ -1,8 +1,12 @@
 """
-Brain atlas management — downloads atlas .nii.gz and label files from MRIcroGL GitHub,
-caches locally, and serves volume data + labels.
+Brain atlas management.
 
-Atlases: AAL, AICHA, NatBrainLab (from MRIcroGL), Harvard-Oxford, Destrieux (from nilearn)
+Every atlas is BUNDLED under ``backend/data/atlases`` and loads with no
+network at all -- that is a hard requirement, not a nicety. The dev-time
+scripts that produced those files live in ``scripts/`` and are run by hand.
+
+Atlases: Harvard-Oxford (with probability maps, so its segmentation threshold
+is adjustable), Yeo 2011 7/17 networks, AAL, AICHA, NatBrainLab, Destrieux.
 """
 import logging
 import os
@@ -19,8 +23,10 @@ ATLAS_CACHE_DIR = Path(os.environ.get(
     Path.home() / ".niarb" / "atlases"
 ))
 
-# MRIcroGL GitHub raw URLs
-_MRICROGL_BASE = "https://github.com/rordenlab/MRIcroGL/raw/master/Resources/atlas"
+# Where the MRIcroGL-derived atlases originally came from. Recorded for
+# provenance and attribution only -- these files are bundled under
+# backend/data/atlases and the app NEVER fetches them at runtime.
+_MRICROGL_SOURCE = "github.com/rordenlab/MRIcroGL (Resources/atlas)"
 
 # Bundled offline atlas data shipped with the backend (works with no network).
 # Contains <atlas_id>.nii.gz and <atlas_id>.txt label files.
@@ -99,39 +105,64 @@ ATLAS_REGISTRY = {
         "name": "AAL (Automated Anatomical Labeling)",
         "description": "116-region parcellation based on anatomical landmarks. Standard in fMRI research.",
         "source": "mricrogl",
-        "nifti_url": f"{_MRICROGL_BASE}/aal.nii.gz",
-        "label_url": f"{_MRICROGL_BASE}/aal.txt",
+        "origin": _MRICROGL_SOURCE,
         "region_count": 116,
     },
     "aicha": {
         "name": "AICHA",
-        "description": "Atlas of Intrinsic Connectivity of Homotopic Areas. 384 regions based on resting-state fMRI connectivity.",
+        "description": "Atlas of Intrinsic Connectivity of Homotopic Areas. 192 regions derived from resting-state fMRI connectivity.",
         "source": "mricrogl",
-        "nifti_url": f"{_MRICROGL_BASE}/AICHA.nii.gz",
-        "label_url": f"{_MRICROGL_BASE}/AICHA.txt",
-        "region_count": 384,
+        "origin": _MRICROGL_SOURCE,
+        "region_count": 192,
     },
     "natbrainlab": {
         "name": "NatBrainLab",
-        "description": "White matter tract atlas from the Natbrainlab group. Maps major brain fiber pathways.",
+        "description": "White matter tract atlas from the Natbrainlab group. 32 major fibre pathways (16 per hemisphere).",
         "source": "mricrogl",
-        "nifti_url": f"{_MRICROGL_BASE}/natbrainlab.nii.gz",
-        "label_url": f"{_MRICROGL_BASE}/natbrainlab.txt",
-        "region_count": 50,
+        "origin": _MRICROGL_SOURCE,
+        "region_count": 32,
     },
     "harvard_oxford": {
         "name": "Harvard-Oxford",
-        "description": "Cortical atlas (48 regions, maxprob thr25 2mm) as used in FSL. Loaded fully offline from the bundled NIfTI.",
+        "description": (
+            "Cortical atlas (48 regions, 2mm) as used in FSL. Bundled with its "
+            "probabilistic maps, so the segmentation threshold is adjustable."
+        ),
         "source": "harvard_oxford",
         "region_count": 48,
+        "supports_threshold": True,
+        "default_threshold": 25,
     },
     "destrieux": {
         "name": "Destrieux",
         "description": "148-region cortical parcellation with fine-grained sulcal and gyral labels. Based on FreeSurfer.",
-        "source": "nilearn",
+        "source": "bundled",
         "region_count": 148,
     },
+    "yeo_7": {
+        "name": "Yeo 2011 — 7 networks",
+        "description": (
+            "Seven canonical resting-state cortical networks (Yeo et al., 2011). "
+            "The standard vocabulary for functional network anatomy."
+        ),
+        "source": "bundled",
+        "region_count": 7,
+    },
+    "yeo_17": {
+        "name": "Yeo 2011 — 17 networks",
+        "description": (
+            "The finer 17-network split of the same parcellation (Yeo et al., 2011): "
+            "each of the seven networks resolved into its sub-networks."
+        ),
+        "source": "bundled",
+        "region_count": 17,
+    },
 }
+
+# Harvard-Oxford ships as probability maps; the label volume the viewer sees
+# is derived from them at the user's chosen threshold (see _thresholded_*).
+HARVARD_OXFORD_PROB_FILE = "harvard_oxford_prob.nii.gz"
+HARVARD_OXFORD_DEFAULT_THRESHOLD = 25
 
 # Static Harvard-Oxford cortical labels (cort-maxprob-thr25-2mm), index 1..48
 # matching the integer values in the bundled data/atlases/harvard_oxford.nii.gz.
@@ -189,9 +220,108 @@ HARVARD_OXFORD_LABELS = [
 ]
 
 
+# ===== Label colours =====
+#
+# The frontend turns the label list straight into a NiiVue colour LUT
+# (``setColormapLabel``), so every label MUST carry a colour and no two
+# labels in one atlas may share one -- otherwise neighbouring parcels merge
+# into one blob on screen. Atlases with a canonical palette (Yeo) ship their
+# colours in the bundled label file; everything else gets a deterministic,
+# well-separated palette generated here.
+
+_GOLDEN_RATIO_CONJUGATE = 0.6180339887498949
+
+
+def _hsv_to_rgb255(h: float, s: float, v: float) -> list[int]:
+    i = int(h * 6.0)
+    f = h * 6.0 - i
+    p_, q_, t_ = v * (1 - s), v * (1 - f * s), v * (1 - (1 - f) * s)
+    r, g, b = [
+        (v, t_, p_), (q_, v, p_), (p_, v, t_),
+        (p_, q_, v), (t_, p_, v), (v, p_, q_),
+    ][i % 6]
+    return [int(round(r * 255)), int(round(g * 255)), int(round(b * 255))]
+
+
+def _generated_palette(n: int) -> list[list[int]]:
+    """``n`` visually distinct, deterministic colours.
+
+    Hues walk the circle by the golden-ratio conjugate so consecutive parcel
+    indices -- which are usually spatial neighbours -- never land on similar
+    hues. Saturation and value alternate as well, which keeps the colours
+    distinguishable long past the point where hue alone stops helping.
+    """
+    out: list[list[int]] = []
+    seen: set[tuple[int, int, int]] = set()
+    h = 0.137
+    for i in range(n):
+        h = (h + _GOLDEN_RATIO_CONJUGATE) % 1.0
+        s = 0.62 + 0.30 * ((i % 3) / 2.0)
+        v = 0.98 - 0.28 * ((i % 4) / 3.0)
+        rgb = _hsv_to_rgb255(h, s, v)
+        # Guarantee uniqueness even for very large parcellations.
+        while tuple(rgb) in seen:
+            v = max(0.35, v - 0.03)
+            rgb = _hsv_to_rgb255(h, s, v)
+        seen.add(tuple(rgb))
+        out.append(rgb)
+    return out
+
+
+def _with_colours(labels: list[dict]) -> list[dict]:
+    """Ensure every label carries an RGB colour, keeping any explicit one."""
+    palette = _generated_palette(len(labels))
+    used = {tuple(l["color"]) for l in labels if l.get("color")}
+    spare = (c for c in palette if tuple(c) not in used)
+    out = []
+    for lbl, fallback in zip(labels, palette):
+        colour = lbl.get("color")
+        if not colour:
+            colour = fallback if tuple(fallback) not in used else next(spare, fallback)
+            used.add(tuple(colour))
+        out.append({"index": int(lbl["index"]), "name": str(lbl["name"]),
+                    "color": [int(c) for c in colour]})
+    return out
+
+
+def _parse_label_file(path: Path) -> list[dict]:
+    """Parse ``index<TAB>name[<TAB>#RRGGBB]`` (or one plain name per line)."""
+    labels: list[dict] = []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for i, line in enumerate(text.strip().splitlines()):
+        raw = line.strip()
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split("\t")]
+        colour = None
+        if len(parts) >= 3 and parts[2].startswith("#"):
+            hexval = parts[2].lstrip("#")
+            colour = [int(hexval[j:j + 2], 16) for j in (0, 2, 4)]
+        if len(parts) >= 2:
+            try:
+                labels.append({"index": int(parts[0]), "name": parts[1], "color": colour})
+                continue
+            except ValueError:
+                pass
+        # Plain text: line position is the region index (1-based).
+        if raw.lower() not in ("background", "unknown", "none", ""):
+            labels.append({"index": i + 1, "name": raw, "color": colour})
+    return labels
+
+
+def _bundled_label_map(atlas_id: str) -> list[dict]:
+    """Labels for an atlas whose .txt ships inside backend/data/atlases."""
+    path = BUNDLED_ATLAS_DIR / f"{atlas_id}.txt"
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+    return _with_colours(_parse_label_file(path))
+
+
 def _harvard_oxford_label_map() -> list[dict]:
     """Static index->name label list for Harvard-Oxford (1-based, offline)."""
-    return [{"index": i + 1, "name": n} for i, n in enumerate(HARVARD_OXFORD_LABELS)]
+    return _with_colours(
+        [{"index": i + 1, "name": n} for i, n in enumerate(HARVARD_OXFORD_LABELS)]
+    )
 
 
 def _get_bundled_atlas_path(atlas_id: str) -> Path | None:
@@ -202,99 +332,85 @@ def _get_bundled_atlas_path(atlas_id: str) -> Path | None:
     return None
 
 
-def _download_file(url: str, dest: Path) -> bool:
-    """Download a file from URL to local path. Returns True on success."""
-    import urllib.request
-    import ssl
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        # Try with SSL verification first, fall back to no-verify
-        try:
-            urllib.request.urlretrieve(url, str(dest))
-        except (ssl.SSLCertVerificationError, Exception):
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, context=ctx) as resp, open(str(dest), 'wb') as f:
-                f.write(resp.read())
-        logger.info(f"Downloaded {url} -> {dest}")
-        return True
-    except Exception as e:
-        logger.error(f"Failed to download {url}: {e}")
-        if dest.exists():
-            dest.unlink()
-        return False
-
-
 def _get_mricrogl_atlas_path(atlas_id: str) -> Path | None:
-    """Get (and download if needed) atlas NIfTI file from MRIcroGL."""
+    """Bundled NIfTI for an atlas that originally came from MRIcroGL.
+
+    The file ships inside ``backend/data/atlases`` -- there is deliberately no
+    download fallback, because Niarb must work with no network at all.
+    """
     info = ATLAS_REGISTRY.get(atlas_id)
     if not info or info["source"] != "mricrogl":
         return None
-
-    # 1. Bundled offline data shipped with the backend (no network needed)
-    bundled = BUNDLED_ATLAS_DIR / f"{atlas_id}.nii.gz"
-    if bundled.exists() and bundled.stat().st_size > 0:
-        return bundled
-
-    # 2. Network cache dir (previously downloaded)
-    cached = ATLAS_CACHE_DIR / f"{atlas_id}.nii.gz"
-    if cached.exists() and cached.stat().st_size > 0:
-        return cached
-
-    # 3. Download from GitHub (requires network)
-    url = info["nifti_url"]
-    if _download_file(url, cached):
-        return cached
-    return None
+    return _get_bundled_atlas_path(atlas_id)
 
 
 def _get_mricrogl_labels(atlas_id: str) -> list[dict]:
-    """Get labels for a MRIcroGL atlas — download .txt label file if needed."""
+    """Labels for an atlas that originally came from MRIcroGL (bundled)."""
     info = ATLAS_REGISTRY.get(atlas_id)
     if not info or info["source"] != "mricrogl":
         return []
 
-    # 1. Bundled offline label file shipped with the backend (no network needed)
-    bundled = BUNDLED_ATLAS_DIR / f"{atlas_id}.txt"
-    if bundled.exists() and bundled.stat().st_size > 0:
-        cached = bundled
-    else:
-        # 2. Network cache dir, downloading if necessary
-        cached = ATLAS_CACHE_DIR / f"{atlas_id}_labels.txt"
-        if not cached.exists() or cached.stat().st_size == 0:
-            url = info["label_url"]
-            _download_file(url, cached)
-
-    if not cached.exists():
+    # Bundled offline label file shipped with the backend (never fetched).
+    cached = BUNDLED_ATLAS_DIR / f"{atlas_id}.txt"
+    if not cached.exists() or cached.stat().st_size == 0:
+        logger.error("Missing bundled label file for %s under %s", atlas_id, BUNDLED_ATLAS_DIR)
         return []
 
-    labels = []
     try:
-        text = cached.read_text(encoding="utf-8", errors="replace")
-        for i, line in enumerate(text.strip().splitlines()):
-            name = line.strip()
-            if not name:
-                continue
-            # MRIcroGL label format: each line = region, 1-indexed
-            # Some files have "index\tname" format
-            parts = name.split("\t")
-            if len(parts) >= 2:
-                try:
-                    idx = int(parts[0])
-                    name = parts[1].strip()
-                    labels.append({"index": idx, "name": name})
-                    continue
-                except ValueError:
-                    pass
-            # Plain text: line index = region index (1-based)
-            if name.lower() not in ("background", "unknown", "none", ""):
-                labels.append({"index": i + 1, "name": name})
+        return _with_colours(_parse_label_file(cached))
     except Exception as e:
         logger.error(f"Failed to parse labels for {atlas_id}: {e}")
+        return []
 
-    return labels
+
+def _prob_atlas_path(atlas_id: str) -> Path | None:
+    """The bundled 4D probability maps for an atlas, if it has any."""
+    if atlas_id != "harvard_oxford":
+        return None
+    path = BUNDLED_ATLAS_DIR / HARVARD_OXFORD_PROB_FILE
+    return path if path.exists() and path.stat().st_size > 0 else None
+
+
+def atlas_supports_threshold(atlas_id: str) -> bool:
+    return bool(ATLAS_REGISTRY.get(atlas_id, {}).get("supports_threshold")) and \
+        _prob_atlas_path(atlas_id) is not None
+
+
+def _thresholded_atlas_path(atlas_id: str, threshold: int) -> Path | None:
+    """Threshold the probability maps into a label volume, cached on disk.
+
+    A voxel takes the label of the region with the highest probability there,
+    provided that probability reaches ``threshold`` percent; otherwise it is
+    background. At 25 % this reproduces FSL's ``cort-maxprob-thr25`` exactly,
+    which is what makes the slider trustworthy rather than decorative.
+    """
+    import nibabel as nib
+
+    prob_path = _prob_atlas_path(atlas_id)
+    if prob_path is None:
+        return None
+
+    threshold = int(max(0, min(100, threshold)))
+    cache_dir = ATLAS_CACHE_DIR / "thresholded"
+    dest = cache_dir / f"{atlas_id}_thr{threshold}.nii.gz"
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+
+    img = nib.load(str(prob_path))
+    data = np.asarray(img.dataobj)
+    best = data.max(axis=3)
+    labels = (data.argmax(axis=3) + 1).astype("int16")
+    # threshold 0 would label every voxel touched by any map at all; a
+    # probability of 0 still means "not this region", so require >= 1 %.
+    labels[best < max(threshold, 1)] = 0
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out = nib.Nifti1Image(labels, img.affine)
+    out.header.set_xyzt_units("mm")
+    nib.save(out, str(dest))
+    logger.info("Built %s at threshold %d%% (%d labelled voxels)",
+                atlas_id, threshold, int((labels > 0).sum()))
+    return dest
 
 
 def _load_atlas_img(maps_attr):
@@ -351,39 +467,7 @@ def _spatial_metadata(img) -> dict:
     }
 
 
-def _build_atlas_volume(img, labels: list, atlas_id: str) -> dict:
-    """Build the atlas volume response dict from a loaded NIfTI image."""
-    data = np.asarray(img.dataobj, dtype=np.int16)
-    shape = list(data.shape[:3])
-    zooms = img.header.get_zooms()
-    meta = _spatial_metadata(img)
-    return {
-        "volume": {
-            "header": {
-                "dims": [3] + shape,
-                "pixDims": [1.0] + [float(zooms[i]) for i in range(3)],
-                "datatypeCode": 4,
-                "description": f"{atlas_id} atlas",
-                "affine": img.affine.tolist(),
-                "voxOffset": 0,
-            },
-            "data": data.flatten(order='F').tolist(),
-            "shape": shape,
-            "min": 0,
-            "max": int(data.max()),
-            "timepoints": 1,
-        },
-        "labels": labels,
-        # WP4 (additive): full spatial metadata for affine-correct overlay.
-        "affine": meta["affine"],
-        "sform_code": meta["sform_code"],
-        "qform_code": meta["qform_code"],
-        "voxel_size": meta["voxel_size"],
-        "world_bbox": meta["world_bbox"],
-    }
-
-
-def get_atlas_affine(atlas_id: str) -> dict | None:
+def get_atlas_affine(atlas_id: str, threshold: int | None = None) -> dict | None:
     """Return spatial metadata for an atlas for frontend registration.
 
     {affine, shape, voxel_size, sform_code, qform_code, world_bbox} — all
@@ -396,10 +480,7 @@ def get_atlas_affine(atlas_id: str) -> dict | None:
     if not info:
         return None
     try:
-        if info["source"] == "mricrogl":
-            path = _get_mricrogl_atlas_path(atlas_id)
-        else:
-            path = get_atlas_nifti_path(atlas_id, ATLAS_CACHE_DIR)
+        path = get_atlas_nifti_path(atlas_id, threshold=threshold)
         if not path:
             return None
         img = nib.load(str(path))
@@ -424,92 +505,64 @@ def get_available_atlases() -> list[dict]:
     ]
 
 
-def get_atlas_volume_data(atlas_id: str) -> dict | None:
-    """Get atlas volume data for frontend overlay rendering."""
-    info = ATLAS_REGISTRY.get(atlas_id)
-    if not info:
-        return None
+@lru_cache(maxsize=64)
+def count_regions_at_threshold(atlas_id: str, threshold: int | None = None) -> dict | None:
+    """How many of an atlas's regions still have voxels at ``threshold``.
 
-    try:
-        if info["source"] == "mricrogl":
-            path = _get_mricrogl_atlas_path(atlas_id)
-            if not path:
-                return None
-            img = _load_atlas_img(path)
-            labels = _get_mricrogl_labels(atlas_id)
-            return _build_atlas_volume(img, labels, atlas_id)
-
-        elif info["source"] == "harvard_oxford":
-            # Fully offline: bundled NIfTI + static labels. Fall back to the
-            # nilearn fetcher only if the bundled file is somehow missing.
-            path = _get_bundled_atlas_path("harvard_oxford")
-            if path:
-                img = _load_atlas_img(path)
-            else:
-                from nilearn.datasets import fetch_atlas_harvard_oxford
-                img = _load_atlas_img(fetch_atlas_harvard_oxford("cort-maxprob-thr25-2mm").maps)
-            return _build_atlas_volume(img, _harvard_oxford_label_map(), atlas_id)
-
-        elif info["source"] == "nilearn":
-            if atlas_id == "destrieux":
-                from nilearn.datasets import fetch_atlas_destrieux_2009
-                atlas = fetch_atlas_destrieux_2009()
-                img = _load_atlas_img(atlas.maps)
-                labels = []
-                for i, name in enumerate(atlas.labels):
-                    n = name.decode() if isinstance(name, bytes) else str(name)
-                    if n != "Background":
-                        labels.append({"index": i, "name": n})
-                return _build_atlas_volume(img, labels, atlas_id)
-
-    except Exception as e:
-        logger.error(f"Failed to load atlas volume for {atlas_id}: {e}", exc_info=True)
-    return None
-
-
-def get_atlas_nifti_path(atlas_id: str, cache_dir) -> str | None:
-    """Get atlas NIfTI file path for direct serving."""
+    At 75 % eleven of Harvard-Oxford's 48 cortical regions vanish entirely.
+    A slider that does not say so lets a student build a matrix over regions
+    that are not there, so this is measured from the served volume, never
+    assumed.
+    """
     import nibabel as nib
-    cache_dir = Path(cache_dir)
 
+    path = get_atlas_nifti_path(atlas_id, threshold=threshold)
+    if not path:
+        return None
+    labels = get_atlas_label_map(atlas_id) or []
+    total = len([l for l in labels if int(l.get("index", 0)) > 0])
+    data = np.asarray(nib.load(str(path)).dataobj)
+    present = sorted(int(v) for v in np.unique(data) if int(v) > 0)
+    by_value = {int(l["index"]): str(l["name"]) for l in labels}
+    return {
+        "atlas_id": atlas_id,
+        "threshold": threshold,
+        "n_regions_total": total,
+        "n_regions_present": len(present),
+        "missing_regions": [by_value.get(v, f"region {v}")
+                            for v in by_value if v not in set(present)],
+        "n_nonzero_voxels": int((data > 0).sum()),
+    }
+
+
+def get_atlas_nifti_path(atlas_id: str, cache_dir=None, threshold: int | None = None) -> str | None:
+    """Path to the label volume for ``atlas_id``, for direct serving.
+
+    ``threshold`` (percent) applies only to atlases that ship probability
+    maps -- currently Harvard-Oxford. For everything else it is ignored,
+    because there is nothing honest to threshold.
+    """
     info = ATLAS_REGISTRY.get(atlas_id)
     if not info:
         return None
+
+    if threshold is not None and atlas_supports_threshold(atlas_id):
+        path = _thresholded_atlas_path(atlas_id, threshold)
+        if path:
+            return str(path)
 
     if info["source"] == "mricrogl":
         path = _get_mricrogl_atlas_path(atlas_id)
         return str(path) if path else None
 
-    if info["source"] == "harvard_oxford":
-        # Serve the bundled NIfTI directly (offline-first).
-        path = _get_bundled_atlas_path("harvard_oxford")
-        if path:
-            return str(path)
-        # else fall through to the nilearn fetch + cache path below.
+    # Every remaining atlas is bundled -- Niarb ships its data and never
+    # fetches at runtime (see scripts/fetch_*.py for how it got here).
+    path = _get_bundled_atlas_path(atlas_id)
+    if path:
+        return str(path)
 
-    # Nilearn atlases — cache as .nii.gz
-    cached = cache_dir / f"{atlas_id}.nii.gz"
-    if cached.exists():
-        return str(cached)
-
-    try:
-        img = None
-        if atlas_id == "harvard_oxford":
-            from nilearn.datasets import fetch_atlas_harvard_oxford
-            img = _load_atlas_img(fetch_atlas_harvard_oxford("cort-maxprob-thr25-2mm").maps)
-        elif atlas_id == "destrieux":
-            from nilearn.datasets import fetch_atlas_destrieux_2009
-            img = _load_atlas_img(fetch_atlas_destrieux_2009().maps)
-
-        if img is None:
-            return None
-
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        nib.save(img, str(cached))
-        return str(cached)
-    except Exception as e:
-        logger.error(f"Failed to cache atlas NIfTI for {atlas_id}: {e}", exc_info=True)
-        return None
+    logger.error("Atlas %s has no bundled NIfTI under %s", atlas_id, BUNDLED_ATLAS_DIR)
+    return None
 
 
 @lru_cache(maxsize=10)
@@ -522,18 +575,11 @@ def get_atlas_label_map(atlas_id: str) -> list[dict]:
     try:
         if info["source"] == "mricrogl":
             return _get_mricrogl_labels(atlas_id)
-
         if atlas_id == "harvard_oxford":
-            # Static, offline label map (no nilearn fetch).
+            # Inline, offline label map (no nilearn fetch).
             return _harvard_oxford_label_map()
-        elif atlas_id == "destrieux":
-            from nilearn.datasets import fetch_atlas_destrieux_2009
-            atlas = fetch_atlas_destrieux_2009()
-            return [
-                {"index": i, "name": name.decode() if isinstance(name, bytes) else str(name)}
-                for i, name in enumerate(atlas.labels)
-                if name not in (b"Background", "Background")
-            ]
+        # Bundled atlases carry their own <atlas_id>.txt.
+        return _bundled_label_map(atlas_id)
     except Exception as e:
         logger.error(f"Failed to get label map for {atlas_id}: {e}", exc_info=True)
     return []
@@ -558,7 +604,8 @@ def get_atlas_regions(atlas_id: str) -> list[dict] | None:
     ]
 
 
-def get_region_at_coordinate(atlas_id: str, x: float, y: float, z: float) -> dict | None:
+def get_region_at_coordinate(atlas_id: str, x: float, y: float, z: float,
+                             threshold: int | None = None) -> dict | None:
     """Find brain region at given MNI coordinates using atlas volume."""
     try:
         import nibabel as nib
@@ -568,10 +615,7 @@ def get_region_at_coordinate(atlas_id: str, x: float, y: float, z: float) -> dic
             return None
 
         # Get the atlas NIfTI
-        if info["source"] == "mricrogl":
-            path = _get_mricrogl_atlas_path(atlas_id)
-        else:
-            path = get_atlas_nifti_path(atlas_id, ATLAS_CACHE_DIR)
+        path = get_atlas_nifti_path(atlas_id, threshold=threshold)
 
         if not path:
             return None

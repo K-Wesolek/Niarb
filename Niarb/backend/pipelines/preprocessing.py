@@ -1,34 +1,71 @@
 """
-Preprocessing pipelines — pure Python implementations using nibabel, scipy, nilearn.
-No external tools (FSL, SPM, ANTs) required.
+Preprocessing dispatch — pure Python (nibabel, scipy, nilearn, scikit-learn).
+No external tools (FSL, SPM, ANTs) required, no network at runtime.
+
+The individual steps live in sibling modules:
+
+    _base.py            StepNotApplicableError, assert_changed, brain_mask_for
+    _geometry.py        rigid/affine geometry, NMI, framewise displacement
+    steps_spatial.py    bias field, brain extraction, smoothing, segmentation
+    steps_align.py      motion correction, coregistration, normalization
+    steps_temporal.py   slice timing
+
+Every step returns the extended contract (SPEC-PREPROCESSING §2.0)::
+
+    {output_path, metrics, sidecars[], changed{}, note, limitations[]}
+
+``changed`` is added here, by the dispatcher, for every step that writes a
+volume — it is the machine-checkable proof that the step was not a no-op.
 """
+from __future__ import annotations
+
 import logging
 from pathlib import Path
 
 import numpy as np
 import nibabel as nib
 
+from pipelines._base import (  # noqa: F401  (re-exported for callers)
+    StepNotApplicableError,
+    assert_changed,
+    brain_mask_for,
+    jsonable,
+    save_nifti,
+)
+from pipelines._geometry import framewise_displacement, load_motion_tsv  # noqa: F401
+from pipelines import steps_align, steps_spatial, steps_temporal
+
 logger = logging.getLogger("neurovis.preprocessing")
 
+# A3: short cumulative flag suffixes. Because the output name derives from the
+# INPUT file name, chaining steps accumulates flags on disk and makes the
+# pipeline legible/reusable, e.g. sub -> sub_stc -> sub_stc_mc.
+STEP_SUFFIX = {
+    "spatial_smoothing": "sm",
+    "normalization": "norm",
+    "skull_stripping": "bet",
+    "motion_correction": "mc",
+    "temporal_filtering": "tf",
+    "denoising": "nr",
+    "bias_field_correction": "bf",
+    "tissue_segmentation": "seg",
+    "slice_timing": "stc",
+    "distortion_correction": "dc",
+    "coregistration": "coreg",
+    "registration": "reg",
+}
 
-class StepNotApplicableError(Exception):
-    """Raised when a step cannot meaningfully run on the given data.
+# Kept under the old name so existing imports keep working.
+step_suffix = STEP_SUFFIX
 
-    The run path catches this and records the step as explicitly *skipped*
-    (with a human reason) instead of silently writing an identical file —
-    so a 4D-only op on 3D data is never a silent no-op (WP3 STEP 3).
-    """
 
-    def __init__(self, step: str, reason: str):
-        self.step = step
-        self.reason = reason
-        super().__init__(f"{step} not applicable: {reason}")
-
+# ===== 2.1 quality check (report only — never writes a volume) =====
 
 def run_quality_check(file_path: str) -> dict:
-    """Run quality assessment on a NIfTI file."""
+    """Assess data quality. Reports numbers; never modifies or writes data."""
     img = nib.load(file_path)
-    data = img.get_fdata()
+    data = np.asarray(img.dataobj, dtype=np.float32)
+    zooms = [float(z) for z in img.header.get_zooms()]
 
     motion_params = []
     if data.ndim == 4:
@@ -36,20 +73,40 @@ def run_quality_check(file_path: str) -> dict:
             diff = np.abs(data[:, :, :, t] - data[:, :, :, t - 1]).mean()
             motion_params.append(float(diff))
 
-    brain_mask = data.mean(axis=-1) if data.ndim == 4 else data
-    brain_mask = brain_mask > np.percentile(brain_mask[brain_mask > 0], 10) if brain_mask.max() > 0 else brain_mask > 0
-    signal = data[brain_mask].mean() if brain_mask.any() else 0
-    noise = data[~brain_mask].std() if (~brain_mask).any() else 1
-    snr = float(signal / noise) if noise > 0 else 0
+    ref = data.mean(axis=-1) if data.ndim == 4 else data
+    if ref.max() > 0:
+        brain_mask = ref > np.percentile(ref[ref > 0], 10)
+    else:
+        brain_mask = ref > 0
+    signal = float(data[brain_mask].mean()) if brain_mask.any() else 0.0
+    noise = float(data[~brain_mask].std()) if (~brain_mask).any() else 1.0
+    snr = float(signal / noise) if noise > 0 else 0.0
+
+    tsnr_median = None
+    dvars_median = None
+    n_vols_global_outlier = 0
+    n_timepoints = int(data.shape[3]) if data.ndim == 4 else 1
+    tr_s = float(zooms[3]) if len(zooms) > 3 and zooms[3] > 0 else None
 
     artifacts = []
-    if data.ndim == 4:
+    if data.ndim == 4 and brain_mask.any():
+        ts = data[brain_mask]                       # (n_vox, n_t)
+        sd = ts.std(axis=1)
+        good = sd > 0
+        if good.any():
+            tsnr_median = float(np.median(ts[good].mean(axis=1) / sd[good]))
+        if ts.shape[1] > 1:
+            d = np.diff(ts, axis=1)
+            dvars = np.sqrt((d ** 2).mean(axis=0))
+            dvars_median = float(np.median(dvars))
         global_signal = data.mean(axis=(0, 1, 2))
-        global_std = global_signal.std()
-        global_mean = global_signal.mean()
-        outliers = np.where(np.abs(global_signal - global_mean) > 3 * global_std)[0]
-        if len(outliers) > 0:
-            artifacts.append(f"{len(outliers)} volume(s) with unusual global signal")
+        gs_std = float(global_signal.std())
+        gs_mean = float(global_signal.mean())
+        if gs_std > 0:
+            outliers = np.where(np.abs(global_signal - gs_mean) > 3 * gs_std)[0]
+            n_vols_global_outlier = int(len(outliers))
+            if n_vols_global_outlier:
+                artifacts.append(f"{n_vols_global_outlier} volume(s) with unusual global signal")
     if snr < 10:
         artifacts.append("Low signal-to-noise ratio detected")
 
@@ -64,6 +121,16 @@ def run_quality_check(file_path: str) -> dict:
     return {
         "motion_params": motion_params[:100],
         "snr": snr,
+        "snr_note": (
+            "signal = mean inside a 10th-percentile brain mask, noise = SD outside "
+            "it. This is a rough proxy, not an fBIRN SNR."
+        ),
+        "tsnr_median": tsnr_median,
+        "dvars_median": dvars_median,
+        "n_vols_global_outlier": n_vols_global_outlier,
+        "voxel_size_mm": [round(z, 3) for z in zooms[:3]],
+        "n_timepoints": n_timepoints,
+        "tr_s": tr_s,
         "artifacts": artifacts,
         "recommendations": recommendations,
     }
@@ -79,241 +146,140 @@ def _get_base_name(file_path: str) -> str:
     return name
 
 
+def _save(data, affine, header, path):
+    """Back-compat alias for the shared NIfTI writer."""
+    return save_nifti(data, affine, header, path)
+
+
+# ===== dispatcher =====
+
 def run_preprocessing_pipeline(
     file_path: str,
     step: str,
     parameters: dict,
     output_dir: Path,
     is_last_step: bool = False,
+    progress_cb=None,
 ) -> dict:
-    """Run a single preprocessing step. Returns dict with output_path and metrics.
-    If is_last_step, the output is named <original>_preprocessed.nii.gz."""
+    """Run a single preprocessing step.
+
+    Returns ``{output_path, metrics, sidecars, changed, note, limitations}``
+    (``output_path`` is absent and ``report`` is True for ``quality_check``).
+    If ``is_last_step``, the output name keeps the step flag and appends
+    ``_preprocessed`` (``<original>_<flags>_preprocessed.nii.gz``).
+    ``progress_cb(fraction, message)`` is called by the long steps.
+    """
+    output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     base_name = _get_base_name(file_path)
     img = nib.load(file_path)
-    data = img.get_fdata().astype(np.float32)
-    affine = img.affine
-    header = img.header
-
-    # A3: short cumulative flag suffixes. Because the output name derives from
-    # the INPUT file name, chaining steps accumulates flags on disk and makes
-    # the pipeline legible/reusable, e.g. sub -> sub_nr -> sub_nr_sm. Each flag:
-    #   qc quality-check · nr denoising · sm smoothing · mc motion-correction ·
-    #   stc slice-timing · tf temporal-filtering · bf bias-field · bet skull-strip ·
-    #   seg tissue-seg · norm normalization · reg registration · dc distortion.
-    step_suffix = {
-        "spatial_smoothing": "sm",
-        "normalization": "norm",
-        "skull_stripping": "bet",
-        "motion_correction": "mc",
-        "temporal_filtering": "tf",
-        "denoising": "nr",
-        "bias_field_correction": "bf",
-        "tissue_segmentation": "seg",
-        "slice_timing": "stc",
-        "distortion_correction": "dc",
-        "registration": "reg",
-    }
-
-    # Determine output filename
-    if is_last_step:
-        out_name = f"{base_name}_preprocessed.nii.gz"
-    else:
-        suffix = step_suffix.get(step, step)
-        out_name = f"{base_name}_{suffix}.nii.gz"
+    parameters = dict(parameters or {})
 
     if step == "quality_check":
         qc = run_quality_check(file_path)
-        return {"output_path": file_path, "metrics": {"snr": round(qc["snr"], 2)}}
+        # Metrics stay scalar so the UI can render them in one row; the full
+        # report (including the per-volume motion proxy and the text lists) is
+        # returned separately under "quality".
+        metrics = {
+            "snr": round(float(qc["snr"]), 2),
+            "tsnr_median": qc["tsnr_median"],
+            "dvars_median": qc["dvars_median"],
+            "n_vols_global_outlier": qc["n_vols_global_outlier"],
+            "n_timepoints": qc["n_timepoints"],
+            "tr_s": qc["tr_s"],
+            "voxel_size_mm": qc["voxel_size_mm"],
+        }
+        return jsonable({
+            "report": True,
+            "metrics": metrics,
+            "quality": qc,
+            "sidecars": [],
+            "note": (
+                "Inspected the data and reported quality numbers. Nothing was "
+                "modified and no new file was written — this step is a measurement, "
+                "not a transformation."
+            ),
+            "limitations": [
+                "The SNR here is a rough proxy computed from inside/outside a "
+                "percentile brain mask, not an fBIRN SNR.",
+            ],
+        })
 
-    elif step == "spatial_smoothing":
-        return _spatial_smoothing(data, affine, header, parameters, output_dir, out_name)
+    suffix = STEP_SUFFIX.get(step, step)
+    # A3: every step appends its own flag, so the filename is a readable record of
+    # the pipeline. The final file additionally carries "_preprocessed" as the
+    # marker of the pipeline end -- it never replaces the step's own flag.
+    out_name = (
+        f"{base_name}_{suffix}_preprocessed.nii.gz" if is_last_step
+        else f"{base_name}_{suffix}.nii.gz"
+    )
 
-    elif step == "normalization":
-        return _normalization(data, affine, header, parameters, output_dir, out_name)
-
-    elif step == "skull_stripping":
-        return _skull_stripping(data, affine, header, parameters, output_dir, out_name)
-
-    elif step == "motion_correction":
-        return _motion_correction(data, affine, header, parameters, output_dir, out_name)
-
-    elif step == "temporal_filtering":
-        return _temporal_filtering(data, affine, header, parameters, output_dir, out_name)
-
-    elif step == "denoising":
-        return _denoising(data, affine, header, parameters, output_dir, out_name)
-
+    if step == "spatial_smoothing":
+        result = steps_spatial.spatial_smoothing(img, parameters, output_dir, out_name, base_name)
     elif step == "bias_field_correction":
-        return _bias_field_correction(data, affine, header, parameters, output_dir, out_name)
-
+        result = steps_spatial.bias_field_correction(img, parameters, output_dir, out_name, base_name)
+    elif step == "skull_stripping":
+        result = steps_spatial.brain_extraction(img, parameters, output_dir, out_name, base_name)
     elif step == "tissue_segmentation":
-        return _tissue_segmentation(data, affine, header, parameters, output_dir, out_name)
-
+        result = steps_spatial.tissue_segmentation(img, parameters, output_dir, out_name, base_name)
     elif step == "slice_timing":
-        return _slice_timing_correction(data, affine, header, parameters, output_dir, out_name)
-
+        result = steps_temporal.slice_timing_correction(img, parameters, output_dir, out_name, base_name)
+    elif step == "motion_correction":
+        result = steps_align.motion_correction(
+            img, parameters, output_dir, out_name, base_name, progress_cb=progress_cb
+        )
+    elif step == "coregistration":
+        result = steps_align.coregistration(
+            img, parameters, output_dir, out_name, base_name, progress_cb=progress_cb
+        )
+    elif step == "normalization":
+        result = steps_align.normalization(
+            img, parameters, output_dir, out_name, base_name, progress_cb=progress_cb
+        )
+    elif step == "temporal_filtering":
+        result = _temporal_filtering(img, parameters, output_dir, out_name, base_name)
+    elif step == "denoising":
+        result = _denoising(img, parameters, output_dir, out_name, base_name)
     elif step == "distortion_correction":
-        # A2 honesty: geometric distortion correction is only meaningful with a
-        # fieldmap (or reverse-phase-encode pair). Without one we cannot do real
-        # work, so this is an EXPLICIT skip — never a silent identical copy.
-        if not parameters.get("fieldmap"):
-            raise StepNotApplicableError(
-                "distortion_correction",
-                "EPI distortion correction requires a fieldmap (or reverse "
-                "phase-encode data); none was provided, so it cannot run.",
-            )
-        # With a fieldmap a real implementation would go here (out of scope now).
-        out_path = output_dir / out_name
-        nib.save(nib.Nifti1Image(data, affine, header), str(out_path))
-        return {"output_path": str(out_path), "metrics": {"note": "fieldmap-based correction"}}
-
+        result = _distortion_correction(img, parameters, output_dir, out_name, base_name)
     elif step == "registration":
-        return _normalization(data, affine, header, parameters, output_dir, out_name)
-
+        raise StepNotApplicableError(
+            "registration",
+            "The generic 'registration' step has been replaced by the explicit "
+            "Coregistration (align to another scan) and Normalization (align to "
+            "MNI152) steps, which say plainly what they align to.",
+        )
     else:
         raise ValueError(f"Unknown step: {step}")
 
-
-def _save(data, affine, header, path):
-    """Helper to save a NIfTI image."""
-    img = nib.Nifti1Image(data.astype(np.float32), affine, header)
-    nib.save(img, str(path))
-    return str(path)
-
-
-# ===== Core steps =====
-
-def _spatial_smoothing(data, affine, header, parameters, output_dir, out_name="smoothed.nii.gz"):
-    """Gaussian spatial smoothing — always works."""
-    from scipy.ndimage import gaussian_filter
-
-    fwhm = float(parameters.get("fwhm", 6))
-    voxel_sizes = np.abs(np.diag(affine)[:3])
-    voxel_sizes[voxel_sizes == 0] = 1
-    sigma = (fwhm / 2.355) / voxel_sizes
-
-    if data.ndim == 4:
-        smoothed = np.zeros_like(data)
-        for t in range(data.shape[3]):
-            smoothed[:, :, :, t] = gaussian_filter(data[:, :, :, t], sigma=sigma)
-    else:
-        smoothed = gaussian_filter(data, sigma=sigma)
-
-    out_path = output_dir / out_name
-    _save(smoothed, affine, header, out_path)
-    return {"output_path": str(out_path), "metrics": {"fwhm_mm": fwhm}}
-
-
-def _normalization(data, affine, header, parameters, output_dir, out_name="normalized.nii.gz"):
-    """Resample to MNI152 template space (uses bundled offline template)."""
-    from nilearn.image import resample_to_img
-    try:
-        from atlas.offline_assets import load_mni152_template
-    except ImportError:
-        from backend.atlas.offline_assets import load_mni152_template  # type: ignore
-
-    template = load_mni152_template(resolution=2)
-
-    if data.ndim == 4:
-        source_img = nib.Nifti1Image(data.mean(axis=3), affine)
-    else:
-        source_img = nib.Nifti1Image(data, affine)
-
-    resampled = resample_to_img(source_img, template, interpolation="linear")
-
-    out_path = output_dir / out_name
-    nib.save(resampled, str(out_path))
-    return {"output_path": str(out_path), "metrics": {"template": "MNI152_2mm"}}
-
-
-def _skull_stripping(data, affine, header, parameters, output_dir, out_name="brain_extracted.nii.gz"):
-    """Brain extraction using threshold + morphological operations."""
-    from scipy.ndimage import binary_fill_holes, binary_erosion, binary_dilation, gaussian_filter
-
-    vol = data[:, :, :, 0] if data.ndim == 4 else data.copy()
-    smoothed = gaussian_filter(vol, sigma=2)
-
-    if smoothed.max() == 0:
-        out_path = output_dir / out_name
-        _save(vol, affine, header, out_path)
-        return {"output_path": str(out_path), "metrics": {"warning": "empty volume"}}
-
-    threshold = np.percentile(smoothed[smoothed > 0], 25)
-    mask = smoothed > threshold
-    mask = binary_fill_holes(mask)
-    mask = binary_erosion(mask, iterations=2)
-    mask = binary_dilation(mask, iterations=2)
-
-    brain = vol * mask
-    brain_pct = float(mask.sum() / mask.size * 100)
-
-    out_path = output_dir / out_name
-    _save(brain, affine, header, out_path)
-    return {
-        "output_path": str(out_path),
-        "metrics": {"brain_voxels_pct": round(brain_pct, 1)},
-    }
-
-
-def _motion_correction(data, affine, header, parameters, output_dir, out_name="mc_corrected.nii.gz"):
-    """Center-of-mass realignment for 4D data."""
-    from scipy.ndimage import shift as ndshift, center_of_mass
-
-    if data.ndim != 4:
-        raise StepNotApplicableError(
-            "motion_correction",
-            "Motion correction requires 4D time-series data; this image is "
-            "3D structural and has no time dimension.",
+    # ---- No-op proof. Mandatory for every step that writes a volume.
+    out_path = result.get("output_path")
+    if out_path and Path(out_path).exists() and "changed" not in result:
+        before = np.asarray(img.dataobj, dtype=np.float32)
+        out_img = nib.load(out_path)
+        after = np.asarray(out_img.dataobj, dtype=np.float32)
+        result["changed"] = assert_changed(
+            before, after, step,
+            affine_before=img.affine, affine_after=out_img.affine,
         )
+        del before, after
 
-    ref_type = parameters.get("reference_volume", "mean")
-    if ref_type == "mean":
-        reference = data.mean(axis=3)
-    elif ref_type == "first":
-        reference = data[:, :, :, 0]
-    else:
-        reference = data[:, :, :, data.shape[3] // 2]
-
-    ref_mask = reference > reference.mean()
-    if not ref_mask.any():
-        out_path = output_dir / out_name
-        _save(data, affine, header, out_path)
-        return {"output_path": str(out_path), "metrics": {"note": "no signal detected"}}
-
-    com_ref = np.array(center_of_mass(ref_mask.astype(np.float32)))
-
-    corrected = np.zeros_like(data)
-    displacements = []
-
-    for t in range(data.shape[3]):
-        volume = data[:, :, :, t]
-        vol_mask = volume > volume.mean()
-        if vol_mask.any():
-            com_vol = np.array(center_of_mass(vol_mask.astype(np.float32)))
-            displacement = com_ref - com_vol
-        else:
-            displacement = np.zeros(3)
-
-        corrected[:, :, :, t] = ndshift(volume, displacement, order=1)
-        displacements.append(float(np.linalg.norm(displacement)))
-
-    out_path = output_dir / out_name
-    _save(corrected, affine, header, out_path)
-    return {
-        "output_path": str(out_path),
-        "metrics": {
-            "mean_displacement_vox": round(float(np.mean(displacements)), 3),
-            "max_displacement_vox": round(float(np.max(displacements)), 3),
-        },
-    }
+    if result.get("changed") is None:
+        result.pop("changed", None)
+    result.setdefault("sidecars", [])
+    result.setdefault("note", "")
+    result.setdefault("limitations", [])
+    return jsonable(result)
 
 
-def _temporal_filtering(data, affine, header, parameters, output_dir, out_name="filtered.nii.gz"):
-    """Band-pass temporal filtering using scipy — vectorized over voxels."""
+# ===== steps that will move to the Denoising tab (kept reachable) =====
+
+def _temporal_filtering(img, parameters, output_dir, out_name, base_name):
+    """High-pass temporal filtering. Fails loudly — never falls back to a copy."""
     from scipy.signal import butter, sosfiltfilt
 
+    data = np.asarray(img.dataobj, dtype=np.float32)
     if data.ndim != 4:
         raise StepNotApplicableError(
             "temporal_filtering",
@@ -321,229 +287,104 @@ def _temporal_filtering(data, affine, header, parameters, output_dir, out_name="
             "3D structural and has no time dimension.",
         )
 
-    tr = float(header.get_zooms()[3]) if len(header.get_zooms()) > 3 else 2.0
+    zooms = img.header.get_zooms()
+    tr = float(zooms[3]) if len(zooms) > 3 else 2.0
     if tr <= 0:
         tr = 2.0
     fs = 1.0 / tr
 
     highpass_cutoff = float(parameters.get("highpass_cutoff", 128))
-    low_freq = 1.0 / highpass_cutoff  # Hz
+    if highpass_cutoff <= 0:
+        raise StepNotApplicableError(
+            "temporal_filtering",
+            "The high-pass cutoff must be greater than 0 s.",
+        )
+    low_freq = 1.0 / highpass_cutoff
 
-    n_timepoints = data.shape[3]
-    if n_timepoints < 10:
-        out_path = output_dir / out_name
-        _save(data, affine, header, out_path)
-        return {"output_path": str(out_path), "metrics": {"note": "too few timepoints for filtering"}}
+    nt = int(data.shape[3])
+    if nt < 10:
+        raise StepNotApplicableError(
+            "temporal_filtering",
+            f"Filtering needs at least 10 timepoints to be meaningful; this series "
+            f"has {nt}.",
+        )
 
     nyq = fs / 2.0
-    order = min(3, n_timepoints // 4)
+    if low_freq >= nyq:
+        raise StepNotApplicableError(
+            "temporal_filtering",
+            f"A {highpass_cutoff:g} s high-pass cutoff ({low_freq:.4f} Hz) is at or "
+            f"above the Nyquist frequency ({nyq:.4f} Hz) for TR = {tr:g} s.",
+        )
+    order = max(1, min(3, nt // 4))
 
-    try:
-        # Use second-order sections (sos) for numerical stability
-        sos = butter(order, low_freq / nyq, btype='high', output='sos')
-
-        # Vectorized: reshape to (n_voxels, n_timepoints), filter along axis=1
-        nx, ny, nz, nt = data.shape
-        flat = data.reshape(-1, nt)
-
-        # Create mask of active voxels (non-zero variance) to avoid filtering dead voxels
-        voxel_std = flat.std(axis=1)
-        active = voxel_std > 0
-
-        filtered_flat = flat.copy()
-        if active.any():
-            padlen = min(3 * max(order, 1), nt - 1)
-            # sosfiltfilt operates along the last axis by default
-            filtered_flat[active] = sosfiltfilt(sos, flat[active], axis=1, padlen=padlen)
-
-        filtered = filtered_flat.reshape(nx, ny, nz, nt)
-    except Exception as e:
-        logger.warning(f"Temporal filtering failed: {e}, copying input")
-        filtered = data.copy()
+    # No silent identity fallback: if the filter cannot be built or applied, the
+    # step fails loudly rather than writing back its own input (CLAUDE.md §2.1).
+    sos = butter(order, low_freq / nyq, btype="high", output="sos")
+    nx, ny, nz, _ = data.shape
+    flat = data.reshape(-1, nt)
+    voxel_std = flat.std(axis=1)
+    active = voxel_std > 0
+    if not active.any():
+        raise StepNotApplicableError(
+            "temporal_filtering",
+            "Every voxel time series is flat; there is no temporal variance to filter.",
+        )
+    filtered_flat = flat.copy()
+    padlen = min(3 * max(order, 1), nt - 1)
+    filtered_flat[active] = sosfiltfilt(sos, flat[active], axis=1, padlen=padlen).astype(np.float32)
+    filtered = filtered_flat.reshape(nx, ny, nz, nt)
 
     out_path = output_dir / out_name
-    _save(filtered, affine, header, out_path)
-    return {"output_path": str(out_path), "metrics": {"highpass_cutoff_s": highpass_cutoff, "tr_s": tr}}
-
-
-def _denoising(data, affine, header, parameters, output_dir, out_name="denoised.nii.gz"):
-    """Confound-regression denoising for 4D fMRI (reuses nilearn).
-
-    Simplest robust approach that reliably removes nuisance variance and never
-    silently no-ops: linear detrend + regression of high-variance (CompCor-style)
-    confound components estimated directly from the data. This needs no prior
-    tissue segmentation. Stronger regressors (WM/CSF means, motion, aCompCor,
-    ICA) can be layered in later behind the ``method`` param without changing
-    the interface.
-    """
-    from nilearn.image import clean_img, high_variance_confounds
-
-    if data.ndim != 4:
-        raise StepNotApplicableError(
-            "denoising",
-            "Denoising (confound regression) requires 4D time-series data; "
-            "this image is 3D structural and has no time dimension.",
-        )
-
-    n_t = data.shape[3]
-    if n_t < 4:
-        raise StepNotApplicableError(
-            "denoising",
-            f"Denoising needs several timepoints to estimate confounds; this "
-            f"series has only {n_t}.",
-        )
-
-    tr = float(header.get_zooms()[3]) if len(header.get_zooms()) > 3 else 2.0
-    if tr <= 0:
-        tr = 2.0
-
-    img = nib.Nifti1Image(data, affine, header)
-
-    # Active voxels (non-flat time series) for the variance-reduction metric.
-    active = data.std(axis=-1) > 0
-    var_before = float(data[active].var(axis=-1).sum()) if active.any() else 0.0
-
-    method = parameters.get("method", "confound_regression")
-    n_confounds = int(parameters.get("n_confounds", 5))
-    n_confounds = max(1, min(n_confounds, n_t - 2))
-
-    confounds = high_variance_confounds(img, n_confounds=n_confounds)
-    cleaned = clean_img(
-        img,
-        detrend=True,
-        standardize=False,
-        confounds=confounds,
-        t_r=tr,
-    )
-
-    out_path = output_dir / out_name
-    nib.save(cleaned, str(out_path))
-
-    out_data = cleaned.get_fdata()
-    var_after = float(out_data[active].var(axis=-1).sum()) if active.any() else 0.0
-    reduction_pct = round((1 - var_after / var_before) * 100, 2) if var_before > 0 else 0.0
-
+    save_nifti(filtered, img.affine, img.header, out_path)
     return {
         "output_path": str(out_path),
         "metrics": {
-            "method": method,
-            "n_confounds": n_confounds,
-            "variance_reduction_pct": reduction_pct,
+            "highpass_cutoff_s": highpass_cutoff,
+            "tr_s": tr,
+            "filter_order": int(order),
+            "n_active_voxels": int(active.sum()),
         },
+        "sidecars": [],
+        "note": (
+            "Removed slow drift below "
+            f"{low_freq:.4f} Hz (a {highpass_cutoff:g} s period) from every voxel "
+            "time series with a zero-phase Butterworth high-pass filter."
+        ),
+        "limitations": [
+            "High-pass only — physiological noise above the BOLD band is not touched here.",
+            "Filtering after confound regression can reintroduce noise; keep the order "
+            "of your denoising steps in mind.",
+        ],
     }
 
 
-def _bias_field_correction(data, affine, header, parameters, output_dir, out_name="bias_corrected.nii.gz"):
-    """Simple bias field correction using low-frequency Gaussian estimation."""
-    from scipy.ndimage import gaussian_filter
+def _denoising(img, parameters, output_dir, out_name, base_name):
+    """Confound-regression denoising for 4D fMRI.
 
-    vol = data[:, :, :, 0] if data.ndim == 4 else data.copy()
+    The implementation moved to ``pipelines.denoising.confound_regression``
+    when the Denoising tab landed (SPEC-DENOISING §1). This id stays reachable
+    so recorded sessions replay and nothing that worked before was lost; the
+    band-pass, outlier detection and censoring live in the tab, not here.
+    """
+    from pipelines import denoising as _denoise_mod
 
-    if vol.max() == 0:
-        out_path = output_dir / out_name
-        _save(vol, affine, header, out_path)
-        return {"output_path": str(out_path), "metrics": {"warning": "empty volume"}}
-
-    mask = vol > np.percentile(vol[vol > 0], 10)
-    bias_field = gaussian_filter(vol.astype(np.float64), sigma=30)
-    bias_field[bias_field == 0] = 1
-    median_val = np.median(bias_field[mask]) if mask.any() else 1
-    corrected = vol / bias_field * median_val
-
-    out_path = output_dir / out_name
-    _save(corrected, affine, header, out_path)
-    return {"output_path": str(out_path), "metrics": {"method": "gaussian_bias_estimation"}}
+    return _denoise_mod.confound_regression(
+        img, parameters, output_dir, out_name, base_name
+    )
 
 
-def _tissue_segmentation(data, affine, header, parameters, output_dir, out_name="tissue_seg.nii.gz"):
-    """K-means based tissue segmentation."""
-    from sklearn.cluster import KMeans
-
-    vol = data[:, :, :, 0] if data.ndim == 4 else data.copy()
-
-    if vol.max() == 0:
-        out_path = output_dir / out_name
-        _save(np.zeros_like(vol, dtype=np.float32), affine, header, out_path)
-        return {"output_path": str(out_path), "metrics": {"warning": "empty volume"}}
-
-    mask = vol > np.percentile(vol[vol > 0], 5)
-    brain_voxels = vol[mask].reshape(-1, 1)
-
-    n_classes = int(parameters.get("n_classes", 3))
-    kmeans = KMeans(n_clusters=n_classes, n_init=10, random_state=42)
-    labels = kmeans.fit_predict(brain_voxels)
-
-    class_means = [brain_voxels[labels == i].mean() for i in range(n_classes)]
-    order = np.argsort(class_means)
-
-    seg = np.zeros_like(vol, dtype=np.float32)
-    remapped = np.zeros_like(labels)
-    for new_id, old_id in enumerate(order):
-        remapped[labels == old_id] = new_id + 1
-    seg[mask] = remapped.astype(np.float32)
-
-    out_path = output_dir / out_name
-    _save(seg, affine, header, out_path)
-
-    tissue_names = ["CSF", "Gray Matter", "White Matter"][:n_classes]
-    voxel_vol = float(np.prod(np.abs(np.diag(affine)[:3])))
-    volumes = {}
-    for i, name in enumerate(tissue_names):
-        count = int(np.sum(seg == i + 1))
-        volumes[name] = round(count * voxel_vol / 1000, 2)
-
-    return {"output_path": str(out_path), "metrics": {"tissue_volumes_mL": volumes}}
-
-
-def _slice_timing_correction(data, affine, header, parameters, output_dir, out_name="stc_corrected.nii.gz"):
-    """Slice timing correction using interpolation."""
-    from scipy.interpolate import interp1d
-
-    if data.ndim != 4:
+def _distortion_correction(img, parameters, output_dir, out_name, base_name):
+    """EPI distortion correction — honest about needing a fieldmap."""
+    if not parameters.get("fieldmap"):
         raise StepNotApplicableError(
-            "slice_timing",
-            "Slice timing correction requires 4D time-series data; this "
-            "image is 3D structural and has no time dimension.",
+            "distortion_correction",
+            "EPI distortion correction requires a fieldmap (or reverse "
+            "phase-encode data); none was provided, so it cannot run.",
         )
-
-    n_slices = data.shape[2]
-    n_volumes = data.shape[3]
-    tr = float(header.get_zooms()[3]) if len(header.get_zooms()) > 3 else 2.0
-    if tr <= 0:
-        tr = 2.0
-
-    order = parameters.get("slice_order", "interleaved")
-    if order == "interleaved":
-        slice_times = np.zeros(n_slices)
-        odd = np.arange(0, n_slices, 2)
-        even = np.arange(1, n_slices, 2)
-        all_s = np.concatenate([odd, even])
-        for i, s in enumerate(all_s):
-            if s < n_slices:
-                slice_times[s] = i * tr / n_slices
-    elif order == "sequential_up":
-        slice_times = np.arange(n_slices) * tr / n_slices
-    else:
-        slice_times = np.arange(n_slices)[::-1] * tr / n_slices
-
-    corrected = data.copy()
-    ref_time = slice_times.mean()
-    time_points = np.arange(n_volumes) * tr
-
-    for s in range(n_slices):
-        shifted_times = time_points + slice_times[s] - ref_time
-        # Vectorize: interpolate all voxels in this slice at once
-        slice_data = data[:, :, s, :]  # shape (nx, ny, nt)
-        nx, ny, nt = slice_data.shape
-        flat = slice_data.reshape(-1, nt)  # (n_voxels, nt)
-
-        # Only process non-zero voxels
-        active = np.any(flat != 0, axis=1)
-        if active.any():
-            # Use numpy interp for each active voxel (vectorized per-slice)
-            for vi in np.where(active)[0]:
-                corrected[vi // ny, vi % ny, s, :] = np.interp(time_points, shifted_times, flat[vi])
-
-    out_path = output_dir / out_name
-    _save(corrected, affine, header, out_path)
-    return {"output_path": str(out_path), "metrics": {"n_slices": n_slices, "tr_s": tr}}
+    raise StepNotApplicableError(
+        "distortion_correction",
+        "Fieldmap-based unwarping is not implemented in Niarb yet. Rather than "
+        "copy your data unchanged and call it corrected, this step refuses to "
+        "run — use FSL topup/fugue or SPM FieldMap for real distortion correction.",
+    )

@@ -42,3 +42,42 @@ Thumbs.db
 Niarb/dist/
 Niarb/build/
 Niarb/*.log
+
+# ---------------------------------------------------------------------------
+# Niarb runtime output
+# ---------------------------------------------------------------------------
+# The backend writes everything it produces under NIARB_DATA_DIR, which
+# defaults to ~/niarb-output (outside the repo). These entries only matter when
+# someone points NIARB_DATA_DIR at the checkout, or runs the app from inside it.
+niarb-output/
+Niarb/backend/data/uploads/
+Niarb/backend/data/results/
+Niarb/backend/data/preprocessed/
+Niarb/backend/data/plots/
+Niarb/backend/data/exports/
+Niarb/backend/data/sessions/
+
+# POST /samples/fetch-richer downloads EXTRA subjects into the richer/ tree.
+# Those are network-dependent and re-fetchable, so they stay out of the repo.
+# The five subjects already committed there are unaffected -- git ignores only
+# untracked files -- and they must stay committed: CLAUDE.md requires the app to
+# work with no network, so its samples are bundled, not downloaded on demand.
+Niarb/backend/data/samples/richer/**/*.nii
+Niarb/backend/data/samples/richer/**/*.nii.gz
+
+# Electrobun / Vite
+Niarb/build/
+Niarb/dist/
+Niarb/.vite/
+Niarb/**/*.tsbuildinfo
+
+# Test & tooling caches
+.ruff_cache/
+.mypy_cache/
+.vitest/
+coverage/
+
+# Scratch
+*.orig
+*.rej
+*.bak

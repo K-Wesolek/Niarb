@@ -26,9 +26,21 @@ async function startPythonBackend(): Promise<boolean> {
 	}
 
 	try {
-		// Use venv if available, otherwise fallback to system python3
-		const venvPythonPath = new URL("../../.venv/bin/python3", import.meta.url).pathname;
-		const pythonExecutable = (await Bun.file(venvPythonPath).exists()) ? venvPythonPath : "python3";
+		// The backend runs on exactly ONE interpreter: the project venv at
+		// ./.venv (Python 3.10), pinned by backend/requirements.txt.
+		// Keep this in sync with run_backend.sh.
+		const venvPython = new URL("../../.venv/bin/python", import.meta.url).pathname;
+		if (!(await Bun.file(venvPython).exists())) {
+			console.error(
+				`Python venv not found at ${venvPython}.\n` +
+					"Create it first (see backend/requirements.txt):\n" +
+					"  /usr/bin/python3.10 -m venv --without-pip .venv\n" +
+					"  curl -sS https://bootstrap.pypa.io/pip/get-pip.py | .venv/bin/python\n" +
+					"  .venv/bin/python -m pip install -r backend/requirements.txt",
+			);
+			return false;
+		}
+		const pythonExecutable = venvPython;
 
 		console.log(`Starting Python backend using: ${pythonExecutable}`);
 

@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from .session import Session, Action
+from . import outputs as _outputs
 
 # ---------------------------------------------------------------------------
 # Environment capture
@@ -103,6 +105,11 @@ def _preamble(session: Session, seen: dict, paths: dict) -> str:
         "import numpy as np",
         "import nibabel as nib",
         "",
+        "# Niarb's own preprocessing implementations are called directly, so this",
+        "# script reproduces the SAME algorithms the app ran (not a copy that can",
+        "# drift). Point this at your checkout if you move it.",
+        f"NIARB_BACKEND = {_BACKEND_DIR!r}",
+        "",
         "# Logical name -> the exact file path the app used. Edit these to point",
         "# at your own copies of the data if you move the files.",
         "PATHS = {",
@@ -152,281 +159,55 @@ def _emit_upload_file(a: Action, seen: dict, idx: int) -> str:
     )
 
 
-def _emit_spatial_smoothing(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    fwhm = float(a.params.get("fwhm", 6))
-    return f"""# spatial_smoothing — scipy.ndimage.gaussian_filter
-# sigma derived from FWHM and voxel size exactly as preprocessing.py.
-from scipy.ndimage import gaussian_filter
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-fwhm = {fwhm!r}
-voxel_sizes = np.abs(np.diag(_affine)[:3])
-voxel_sizes[voxel_sizes == 0] = 1
-sigma = (fwhm / 2.355) / voxel_sizes
-if _data.ndim == 4:
-    _sm = np.zeros_like(_data)
-    for _t in range(_data.shape[3]):
-        _sm[:, :, :, _t] = gaussian_filter(_data[:, :, :, _t], sigma=sigma)
-else:
-    _sm = gaussian_filter(_data, sigma=sigma)
-_out = {out_p}
-nib.save(nib.Nifti1Image(_sm.astype(np.float32), _affine, _img.header), _out)
-print('spatial_smoothing -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
+# ---------------------------------------------------------------------------
+# Preprocessing steps
+# ---------------------------------------------------------------------------
+# Phase 1a: every preprocessing step is emitted as a call into Niarb's OWN
+# pipeline instead of a hand-copied reimplementation.
+#
+# Why: the previous emitters mirrored preprocessing.py "line for line on the
+# numeric core". The moment an algorithm changed (rigid-6 realignment replacing
+# the centre-of-mass heuristic, the FFT slice-timing shift replacing np.interp,
+# 4D-preserving normalization replacing the mean-collapse bug) the generated
+# script silently reproduced a DIFFERENT analysis from the one the user ran.
+# That is a reproducibility lie, and CLAUDE.md §2.3 forbids it. Calling the real
+# function is faithful by construction and can never drift.
+#
+# The generated script stays runnable offline: it only needs this checkout on
+# sys.path, and the path is written into the script so it is obvious and
+# editable.
 
-
-def _emit_normalization(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    # Faithful: nilearn resample_to_img onto the bundled MNI152 2mm template.
-    return f"""# normalization — resample to MNI152 2mm via nilearn.image.resample_to_img
-from nilearn.image import resample_to_img
-try:
-    from nilearn.datasets import load_mni152_template as _mni
-    _template = _mni(resolution=2)
-except Exception as _e:
-    raise SystemExit('MNI152 template unavailable offline: %s' % _e)
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-if _data.ndim == 4:
-    _src = nib.Nifti1Image(_data.mean(axis=3), _affine)
-else:
-    _src = nib.Nifti1Image(_data, _affine)
-_res = resample_to_img(_src, _template, interpolation="linear")
-_out = {out_p}
-nib.save(_res, _out)
-print('normalization -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-def _emit_skull_stripping(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    return f"""# skull_stripping — threshold + morphology (mirrors preprocessing._skull_stripping)
-from scipy.ndimage import binary_fill_holes, binary_erosion, binary_dilation, gaussian_filter
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-_vol = _data[:, :, :, 0] if _data.ndim == 4 else _data.copy()
-_sm = gaussian_filter(_vol, sigma=2)
-if _sm.max() == 0:
-    _brain = _vol
-else:
-    _thr = np.percentile(_sm[_sm > 0], 25)
-    _mask = _sm > _thr
-    _mask = binary_fill_holes(_mask)
-    _mask = binary_erosion(_mask, iterations=2)
-    _mask = binary_dilation(_mask, iterations=2)
-    _brain = _vol * _mask
-_out = {out_p}
-nib.save(nib.Nifti1Image(_brain.astype(np.float32), _affine, _img.header), _out)
-print('skull_stripping -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-def _emit_motion_correction(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    ref = a.params.get("reference_volume", "mean")
-    return f"""# motion_correction — center-of-mass realignment (mirrors preprocessing._motion_correction)
-from scipy.ndimage import shift as _ndshift, center_of_mass
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-if _data.ndim != 4:
-    _corrected = _data
-else:
-    _ref_type = {ref!r}
-    if _ref_type == "mean":
-        _reference = _data.mean(axis=3)
-    elif _ref_type == "first":
-        _reference = _data[:, :, :, 0]
-    else:
-        _reference = _data[:, :, :, _data.shape[3] // 2]
-    _ref_mask = _reference > _reference.mean()
-    if not _ref_mask.any():
-        _corrected = _data
-    else:
-        _com_ref = np.array(center_of_mass(_ref_mask.astype(np.float32)))
-        _corrected = np.zeros_like(_data)
-        for _t in range(_data.shape[3]):
-            _v = _data[:, :, :, _t]
-            _vm = _v > _v.mean()
-            if _vm.any():
-                _disp = _com_ref - np.array(center_of_mass(_vm.astype(np.float32)))
-            else:
-                _disp = np.zeros(3)
-            _corrected[:, :, :, _t] = _ndshift(_v, _disp, order=1)
-_out = {out_p}
-nib.save(nib.Nifti1Image(_corrected.astype(np.float32), _affine, _img.header), _out)
-print('motion_correction -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-def _emit_temporal_filtering(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    hp = float(a.params.get("highpass_cutoff", 128))
-    return f"""# temporal_filtering — butter/sosfiltfilt high-pass (mirrors preprocessing._temporal_filtering)
-from scipy.signal import butter, sosfiltfilt
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-_header = _img.header
-if _data.ndim != 4:
-    _filtered = _data
-else:
-    _zooms = _header.get_zooms()
-    _tr = float(_zooms[3]) if len(_zooms) > 3 else 2.0
-    if _tr <= 0:
-        _tr = 2.0
-    _fs = 1.0 / _tr
-    _highpass_cutoff = {hp!r}
-    _low_freq = 1.0 / _highpass_cutoff
-    _nt = _data.shape[3]
-    if _nt < 10:
-        _filtered = _data
-    else:
-        _nyq = _fs / 2.0
-        _order = min(3, _nt // 4)
-        _sos = butter(_order, _low_freq / _nyq, btype='high', output='sos')
-        _nx, _ny, _nz, _ = _data.shape
-        _flat = _data.reshape(-1, _nt)
-        _std = _flat.std(axis=1)
-        _active = _std > 0
-        _ff = _flat.copy()
-        if _active.any():
-            _padlen = min(3 * max(_order, 1), _nt - 1)
-            _ff[_active] = sosfiltfilt(_sos, _flat[_active], axis=1, padlen=_padlen)
-        _filtered = _ff.reshape(_nx, _ny, _nz, _nt)
-_out = {out_p}
-nib.save(nib.Nifti1Image(_filtered.astype(np.float32), _affine, _header), _out)
-print('temporal_filtering -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-def _emit_bias_field_correction(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    return f"""# bias_field_correction — low-frequency Gaussian estimation (mirrors preprocessing._bias_field_correction)
-from scipy.ndimage import gaussian_filter
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-_vol = _data[:, :, :, 0] if _data.ndim == 4 else _data.copy()
-if _vol.max() == 0:
-    _corrected = _vol
-else:
-    _mask = _vol > np.percentile(_vol[_vol > 0], 10)
-    _bias = gaussian_filter(_vol.astype(np.float64), sigma=30)
-    _bias[_bias == 0] = 1
-    _median = np.median(_bias[_mask]) if _mask.any() else 1
-    _corrected = _vol / _bias * _median
-_out = {out_p}
-nib.save(nib.Nifti1Image(_corrected.astype(np.float32), _affine, _img.header), _out)
-print('bias_field_correction -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-def _emit_tissue_segmentation(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    n_classes = int(a.params.get("n_classes", 3))
-    return f"""# tissue_segmentation — KMeans on brain voxels (mirrors preprocessing._tissue_segmentation)
-from sklearn.cluster import KMeans
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-_vol = _data[:, :, :, 0] if _data.ndim == 4 else _data.copy()
-_seg = np.zeros_like(_vol, dtype=np.float32)
-if _vol.max() != 0:
-    _mask = _vol > np.percentile(_vol[_vol > 0], 5)
-    _bv = _vol[_mask].reshape(-1, 1)
-    _n = {n_classes!r}
-    _km = KMeans(n_clusters=_n, n_init=10, random_state=42)
-    _labels = _km.fit_predict(_bv)
-    _means = [_bv[_labels == i].mean() for i in range(_n)]
-    _order = np.argsort(_means)
-    _remapped = np.zeros_like(_labels)
-    for _new, _old in enumerate(_order):
-        _remapped[_labels == _old] = _new + 1
-    _seg[_mask] = _remapped.astype(np.float32)
-_out = {out_p}
-nib.save(nib.Nifti1Image(_seg.astype(np.float32), _affine, _img.header), _out)
-print('tissue_segmentation -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-def _emit_slice_timing(a: Action, seen: dict, idx: int, in_p: str, out_p: str) -> str:
-    order = a.params.get("slice_order", "interleaved")
-    return f"""# slice_timing — interpolation-based correction (mirrors preprocessing._slice_timing_correction)
-_img = nib.load({_pkey(seen, in_p)})
-_data = _img.get_fdata().astype(np.float32)
-_affine = _img.affine
-_header = _img.header
-if _data.ndim != 4:
-    _corrected = _data
-else:
-    _n_slices = _data.shape[2]
-    _n_volumes = _data.shape[3]
-    _zooms = _header.get_zooms()
-    _tr = float(_zooms[3]) if len(_zooms) > 3 else 2.0
-    if _tr <= 0:
-        _tr = 2.0
-    _order = {order!r}
-    if _order == "interleaved":
-        _slice_times = np.zeros(_n_slices)
-        _odd = np.arange(0, _n_slices, 2)
-        _even = np.arange(1, _n_slices, 2)
-        _all_s = np.concatenate([_odd, _even])
-        for _i, _s in enumerate(_all_s):
-            if _s < _n_slices:
-                _slice_times[_s] = _i * _tr / _n_slices
-    elif _order == "sequential_up":
-        _slice_times = np.arange(_n_slices) * _tr / _n_slices
-    else:
-        _slice_times = np.arange(_n_slices)[::-1] * _tr / _n_slices
-    _corrected = _data.copy()
-    _ref_time = _slice_times.mean()
-    _tp = np.arange(_n_volumes) * _tr
-    for _s in range(_n_slices):
-        _shifted = _tp + _slice_times[_s] - _ref_time
-        _sl = _data[:, :, _s, :]
-        _nx, _ny, _nt = _sl.shape
-        _flat = _sl.reshape(-1, _nt)
-        _active = np.any(_flat != 0, axis=1)
-        if _active.any():
-            for _vi in np.where(_active)[0]:
-                _corrected[_vi // _ny, _vi % _ny, _s, :] = np.interp(_tp, _shifted, _flat[_vi])
-_out = {out_p}
-nib.save(nib.Nifti1Image(_corrected.astype(np.float32), _affine, _header), _out)
-print('slice_timing -> ', _out)
-RESULTS['step{idx}'] = {{'output_path': _out}}"""
-
-
-_PASSTHROUGH_STEPS = {"quality_check", "distortion_correction", "registration"}
+_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 
 
 def _emit_preprocess_step(step: str, a: Action, seen: dict, idx: int,
                           in_p: str, out_p: str) -> str:
-    if step == "spatial_smoothing":
-        return _emit_spatial_smoothing(a, seen, idx, in_p, out_p)
-    if step == "normalization":
-        return _emit_normalization(a, seen, idx, in_p, out_p)
-    if step == "registration":
-        # registration mirrors _normalization in the pipeline
-        return _emit_normalization(a, seen, idx, in_p, out_p)
-    if step == "skull_stripping":
-        return _emit_skull_stripping(a, seen, idx, in_p, out_p)
-    if step == "motion_correction":
-        return _emit_motion_correction(a, seen, idx, in_p, out_p)
-    if step == "temporal_filtering":
-        return _emit_temporal_filtering(a, seen, idx, in_p, out_p)
-    if step == "bias_field_correction":
-        return _emit_bias_field_correction(a, seen, idx, in_p, out_p)
-    if step == "tissue_segmentation":
-        return _emit_tissue_segmentation(a, seen, idx, in_p, out_p)
-    if step == "slice_timing":
-        return _emit_slice_timing(a, seen, idx, in_p, out_p)
-    # quality_check / distortion_correction: pipeline copies input through
-    return (
-        f"# {step} — passthrough in the app pipeline (no numeric transform)\n"
-        f"_img = nib.load({_pkey(seen, in_p)})\n"
-        f"_out = {out_p}\n"
-        f"nib.save(_img, _out)\n"
-        f"print({step!r}, '(passthrough) -> ', _out)\n"
-        f"RESULTS['step{idx}'] = {{'output_path': _out}}"
-    )
+    """Emit a faithful call to the same function the app ran."""
+    params = dict(a.params or {})
+    return f"""# {step} — runs Niarb's own implementation, so this reproduces exactly
+# what the app did (see backend/pipelines/preprocessing.py).
+import sys as _sys
+if NIARB_BACKEND not in _sys.path:
+    _sys.path.insert(0, NIARB_BACKEND)
+from pipelines.preprocessing import run_preprocessing_pipeline as _run_step
+from pipelines.preprocessing import StepNotApplicableError as _StepSkipped
+import pathlib as _pathlib
+try:
+    _res = _run_step({_pkey(seen, in_p)}, {step!r}, {params!r},
+                     _pathlib.Path(OUTPUT_DIR))
+    _out = _res.get('output_path', {_pkey(seen, in_p)})
+    print({step!r}, '->', _out)
+    print('   metrics:', _res.get('metrics'))
+    if _res.get('changed'):
+        print('   proof the data changed:', _res['changed'])
+    for _sc in _res.get('sidecars', []):
+        print('   sidecar:', _sc['kind'], _sc['path'])
+    RESULTS['step{idx}'] = _res
+except _StepSkipped as _skip:
+    # Honest skip — the app records these too, and never fakes an output.
+    _out = {_pkey(seen, in_p)}
+    print({step!r}, 'SKIPPED:', _skip.reason)
+    RESULTS['step{idx}'] = {{'skipped': True, 'reason': _skip.reason}}"""
 
 
 _CHAIN_SENTINEL = "__NIARB_CHAIN_INPUT__"
@@ -468,9 +249,10 @@ def _emit_preprocess(a: Action, seen: dict, idx: int) -> str:
         code = _emit_preprocess_step(
             step, sub, chain_seen, idx, _CHAIN_SENTINEL, out_expr
         )
-        # Sub-emitters read nib.load(PATHS["__chain__"]); rewire that single
+        # The emitter refers to its input as PATHS["__chain__"]; rewire that
         # token to the chained _current variable so step N feeds step N+1.
         code = code.replace('nib.load(PATHS["__chain__"])', "nib.load(_current)")
+        code = code.replace('PATHS["__chain__"]', "_current")
         blocks.append(f"# --- chain step {si + 1}/{len(steps)}: {step} ---")
         blocks.append(code)
         blocks.append("_current = _out  # chain: output feeds next step")
@@ -547,21 +329,6 @@ RESULTS['step{idx}'] = {{'connectivityMatrix': _mean_matrix,
                          'n_connections': int(_n_connections)}}"""
 
 
-_LOAD_FLAT_HELPER = """def _load_flatten_downsample(_path, _max_features=5000):
-    \"\"\"Mirror classification/clustering/dimensionality loaders exactly:
-    mean over time if 4D, then zoom-downsample so the flat vector has at
-    most _max_features elements.\"\"\"
-    from scipy.ndimage import zoom
-    _img = nib.load(_path)
-    _data = _img.get_fdata()
-    _vol3d = _data.mean(axis=3) if _data.ndim == 4 else _data
-    _total = _vol3d.size
-    if _total > _max_features:
-        _factor = (_max_features / _total) ** (1.0 / 3.0)
-        _vol3d = zoom(_vol3d, _factor, order=1)
-    return _vol3d.flatten()"""
-
-
 def _emit_analysis(a: Action, seen: dict, idx: int) -> str:
     algorithm = a.params.get("algorithm", "")
     params = a.params.get("parameters", {}) or {}
@@ -582,113 +349,8 @@ def _emit_analysis(a: Action, seen: dict, idx: int) -> str:
         )
         return _emit_connectivity(conn, seen, idx)
 
-    header = f"""# Analysis: {algorithm} (mirrors pipelines/{'classification' if algorithm in ('svm','random_forest','logistic_regression','cnn') else 'clustering' if algorithm in ('kmeans','hierarchical') else 'dimensionality'}.py)
-{_LOAD_FLAT_HELPER}
-_dataset_files = {files_expr}
-_groups = {groups!r}
-_labels = {labels!r}
-_params = {dict(params)!r}
-_X = []
-_y = []
-for _i, _p in enumerate(_dataset_files):
-    _X.append(_load_flatten_downsample(_p))
-    if _labels and _i < len(_labels):
-        _y.append(_labels[_i])
-    elif _groups and len(_groups) == 2:
-        _y.append(0 if _i < len(_dataset_files) // 2 else 1)
-    else:
-        _y.append(_i % 2)
-_min_len = min(len(_x) for _x in _X)
-_X = np.array([_x[:_min_len] for _x in _X])
-_y = np.array(_y)
-from sklearn.preprocessing import StandardScaler
-_X_scaled = StandardScaler().fit_transform(_X)
-_X_scaled = np.nan_to_num(_X_scaled, nan=0.0, posinf=0.0, neginf=0.0)"""
-
-    if algorithm in ("svm", "random_forest", "logistic_regression"):
-        body = f"""
-from sklearn.model_selection import cross_val_predict, StratifiedKFold, cross_val_score
-from sklearn.metrics import accuracy_score
-_n_folds = int(_params.get("cross_validation", 5))
-_min_class = min(np.bincount(_y))
-_n_folds = max(2, min(_n_folds, len(_X), _min_class))
-_cv = StratifiedKFold(n_splits=_n_folds, shuffle=True, random_state=42)
-_algo = {algorithm!r}
-if _algo == "svm":
-    from sklearn.svm import SVC
-    _clf = SVC(kernel=_params.get("kernel", "rbf"),
-               C=float(_params.get("C", 1.0)), probability=True, random_state=42)
-elif _algo == "random_forest":
-    from sklearn.ensemble import RandomForestClassifier
-    _clf = RandomForestClassifier(n_estimators=int(_params.get("n_estimators", 100)),
-                                  max_depth=int(_params.get("max_depth", 10)),
-                                  random_state=42, n_jobs=-1)
-else:
-    from sklearn.linear_model import LogisticRegression
-    _clf = LogisticRegression(penalty=_params.get("penalty", "l2"),
-                              C=float(_params.get("C", 1.0)),
-                              max_iter=1000, random_state=42)
-_y_pred = cross_val_predict(_clf, _X_scaled, _y, cv=_cv)
-_clf.fit(_X_scaled, _y)
-_acc = accuracy_score(_y, _y_pred)
-try:
-    _cv_scores = cross_val_score(_clf, _X_scaled, _y, cv=_cv, scoring="accuracy").tolist()
-except Exception:
-    _cv_scores = []
-print('{algorithm} accuracy =', round(float(_acc), 4), '| cv mean =',
-      round(float(np.mean(_cv_scores)), 4) if _cv_scores else None)
-RESULTS['step{idx}'] = {{'accuracy': float(_acc), 'cvScores': _cv_scores}}"""
-        return header + body
-
-    if algorithm in ("kmeans", "hierarchical"):
-        body = f"""
-from sklearn.metrics import silhouette_score
-_n_clusters = int(_params.get("n_clusters", 3))
-_n_clusters = max(2, min(_n_clusters, len(_X) - 1))
-_algo = {algorithm!r}
-if _algo == "kmeans":
-    from sklearn.cluster import KMeans
-    _model = KMeans(n_clusters=_n_clusters, random_state=42, n_init=10)
-    _lab = _model.fit_predict(_X_scaled)
-else:
-    from sklearn.cluster import AgglomerativeClustering
-    _model = AgglomerativeClustering(n_clusters=_n_clusters,
-                                     linkage=_params.get("linkage", "ward"))
-    _lab = _model.fit_predict(_X_scaled)
-_sil = silhouette_score(_X_scaled, _lab) if len(np.unique(_lab)) > 1 else 0
-print('{algorithm}: {{}} clusters, silhouette = {{}}'.format(_n_clusters, round(float(_sil), 4)))
-RESULTS['step{idx}'] = {{'silhouetteScore': float(_sil),
-                         'clusterLabels': _lab.tolist()}}"""
-        return header + body
-
-    if algorithm in ("pca", "ica", "tsne"):
-        body = f"""
-_n_components = int(_params.get("n_components", 10))
-_n_components = min(_n_components, min(_X_scaled.shape))
-_algo = {algorithm!r}
-if _algo == "pca":
-    from sklearn.decomposition import PCA
-    _model = PCA(n_components=_n_components, random_state=42)
-    _red = _model.fit_transform(_X_scaled)
-    _evr = _model.explained_variance_ratio_
-    print('PCA explained variance =', round(float(sum(_evr)), 4))
-    RESULTS['step{idx}'] = {{'explainedVarianceRatio': _evr.tolist(),
-                             'reducedDimensions': _red.tolist()}}
-elif _algo == "ica":
-    from sklearn.decomposition import FastICA
-    _model = FastICA(n_components=_n_components, random_state=42, max_iter=500)
-    _red = _model.fit_transform(_X_scaled)
-    print('ICA components =', _n_components)
-    RESULTS['step{idx}'] = {{'reducedDimensions': _red.tolist()}}
-else:
-    from sklearn.manifold import TSNE
-    _perp = min(int(_params.get("perplexity", 30)), max(1, len(_X) - 1))
-    _model = TSNE(n_components=2, perplexity=_perp, random_state=42)
-    _red = _model.fit_transform(_X_scaled)
-    print('t-SNE perplexity =', _perp)
-    RESULTS['step{idx}'] = {{'reducedDimensions': _red.tolist()}}"""
-        return header + body
-
+    # Niarb does first-level analysis only; machine-learning kinds were
+    # removed from the product, so nothing else has a faithful emitter.
     return (
         f"# Analysis kind {algorithm!r} has no faithful reproduction emitter; "
         f"recorded params: {dict(params)!r}\n"
@@ -745,6 +407,27 @@ def _emit_export(a: Action, seen: dict, idx: int) -> str:
     )
 
 
+def _emit_denoise(a: Action, seen: dict, idx: int) -> str:
+    """Denoising-tab run: the exact nilearn.signal.clean call that was made.
+
+    The snippet was generated at record time from the parameters that were
+    APPLIED (a censoring policy Niarb refused to apply is not reproduced as if
+    it had been), so the notebook can never claim a different analysis from the
+    one the user ran.
+    """
+    params = dict(a.params or {})
+    code = params.get("code")
+    if not code:
+        from reproducibility.snippets import denoise_snippet
+
+        code = denoise_snippet(a.inputs[0] if a.inputs else "", params)
+    warnings = params.get("warnings") or []
+    header = ["# --- Denoising (band-pass + outlier removal) ---"]
+    for w in warnings:
+        header.append(f"# NOTE: {w}")
+    return "\n".join(header + [code, f"RESULTS['step{idx}'] = {{'denoised': True}}"])
+
+
 def _emit_generic(a: Action, seen: dict, idx: int) -> str:
     return (
         f"# {a.kind}: no specific reproduction emitter. Recorded params:\n"
@@ -757,11 +440,26 @@ _EMITTERS = {
     "load_sample": _emit_load_sample,
     "upload_file": _emit_upload_file,
     "preprocess": _emit_preprocess,
+    "denoise": _emit_denoise,
     "connectivity": _emit_connectivity,
     "analysis": _emit_analysis,
     "bold_extract": _emit_bold_extract,
     "export": _emit_export,
 }
+
+
+def _action_source(a: Action, seen: dict, idx: int) -> str:
+    """What the cell for this action should contain.
+
+    Precedence: the snippet recorded AT RUN TIME wins, because it was built
+    from the parameters that were actually applied (a censoring policy Niarb
+    refused to apply is not reproduced as if it had been). Only when a step
+    recorded no snippet do we fall back to the per-kind emitter below.
+    """
+    recorded = (getattr(a, "code", "") or "").strip()
+    if recorded:
+        return recorded
+    return _emit_action_code(a, seen, idx)
 
 
 def _emit_action_code(a: Action, seen: dict, idx: int) -> str:
@@ -786,6 +484,37 @@ def _ui_narrative(a: Action) -> str:
         bits = ", ".join(f"{k}={v}" for k, v in p.items())
         extra = f" ({bits})"
     return f"→ {a.label}{extra}"
+
+
+# ---------------------------------------------------------------------------
+# Honesty notes about user block-editing (P3-5)
+# ---------------------------------------------------------------------------
+
+def _edit_notes(session: Session) -> list[str]:
+    """Say out loud when the visible record is not the whole record.
+
+    The Results Overview is editable on purpose (CLAUDE.md §4.5). A tidied
+    report is fine; a tidied report that *looks* complete is not, so every
+    export states how many blocks were hidden and whether the order shown is
+    the order things happened in.
+    """
+    notes: list[str] = []
+    hidden = list(getattr(session, "removed_actions", []) or [])
+    if hidden:
+        kinds = ", ".join(sorted({a.kind for a in hidden}))
+        notes.append(
+            f"> **Note — {len(hidden)} recorded block(s) hidden by the user** "
+            f"({kinds}). They were removed from this report, not from the "
+            "session file; the full record is still in the session JSON."
+        )
+    if getattr(session, "user_reordered", False):
+        notes.append(
+            "> **Note — the blocks were reordered by the user**, so the "
+            "sequence below is a chosen presentation order, not the "
+            "chronological order in which the steps ran. Each step keeps its "
+            "own recorded timestamp."
+        )
+    return notes
 
 
 # ---------------------------------------------------------------------------
@@ -820,6 +549,9 @@ def to_markdown(session: Session) -> str:
                "operations below are mirrored exactly by the generated "
                "Jupyter notebook and standalone Python script.")
     out.append("")
+    for line in _edit_notes(session):
+        out.append(line)
+        out.append("")
     out.append("---")
     out.append("")
 
@@ -858,6 +590,20 @@ def to_markdown(session: Session) -> str:
             out.append(json.dumps(a.metrics, indent=2, default=str))
             out.append("```")
             out.append("")
+        code = (getattr(a, "code", "") or "").strip()
+        if code:
+            out.append("**What ran (exact call):**")
+            out.append("")
+            out.append("```python")
+            out.append(code)
+            out.append("```")
+            out.append("")
+        rendered = _outputs.to_markdown_block(getattr(a, "outputs_rich", None))
+        if rendered:
+            out.append("**Output:**")
+            out.append("")
+            out.append(rendered)
+            out.append("")
         out.append("---")
         out.append("")
 
@@ -876,12 +622,22 @@ def _md_cell(text: str) -> dict:
     }
 
 
-def _code_cell(src: str) -> dict:
+def _code_cell(src: str, outputs: list | None = None,
+               execution_count: int | None = None) -> dict:
+    """One notebook code cell.
+
+    ``outputs`` are REAL results the app produced (figures, measured-value
+    tables, printed lines) rendered as nbformat outputs — that is what makes
+    the exported notebook readable without re-running it. A cell that carries
+    outputs also carries an execution count, so Jupyter shows the familiar
+    ``In [n]`` / ``Out [n]`` pairing instead of an unrun cell.
+    """
+    outs = outputs or []
     return {
         "cell_type": "code",
-        "execution_count": None,
+        "execution_count": execution_count if outs else None,
         "metadata": {},
-        "outputs": [],
+        "outputs": outs,
         "source": _split_keepends(src),
     }
 
@@ -913,7 +669,13 @@ def to_notebook(session: Session) -> dict:
         "",
         "Then run the cells in order. Edit the `PATHS` dict in the preamble "
         "cell to point at your own copies of the data files.",
+        "",
+        "Cells below already carry the outputs Niarb produced — figures, "
+        "measured values and printed lines — so the notebook is readable "
+        "before you re-run a single cell.",
     ]
+    for note in _edit_notes(session):
+        title_md += ["", note]
 
     cells = [_md_cell("\n".join(title_md))]
     cells.append(_code_cell(_preamble(session, seen, paths)))
@@ -931,7 +693,11 @@ def to_notebook(session: Session) -> dict:
             desc += ["", "**Parameters:**", "", "```json",
                      json.dumps(a.params, indent=2, default=str), "```"]
         cells.append(_md_cell("\n".join(desc)))
-        cells.append(_code_cell(_emit_action_code(a, seen, step_no)))
+        cells.append(_code_cell(
+            _action_source(a, seen, step_no),
+            outputs=_outputs.to_nbformat_outputs(getattr(a, "outputs_rich", None)),
+            execution_count=step_no,
+        ))
 
     nb = {
         "nbformat": 4,
@@ -965,6 +731,9 @@ def to_notebook(session: Session) -> dict:
 def to_script(session: Session) -> str:
     paths, seen = _collect_paths(session)
     parts = [_preamble(session, seen, paths)]
+    for note in _edit_notes(session):
+        parts.append("# " + note.lstrip("> "))
+        parts.append("")
 
     step_no = 0
     for a in session.actions:
@@ -980,7 +749,7 @@ def to_script(session: Session) -> str:
         if a.params:
             for ln in json.dumps(a.params, indent=2, default=str).splitlines():
                 parts.append(f"# param | {ln}")
-        parts.append(_emit_action_code(a, seen, step_no))
+        parts.append(_action_source(a, seen, step_no))
         parts.append("")
 
     parts.append("print('\\nReproduction complete. RESULTS keys:', "

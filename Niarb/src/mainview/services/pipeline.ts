@@ -1,5 +1,5 @@
 export type StageId =
-  | 'upload' | 'preprocessing' | 'visualization' | 'analysis' | 'notebook' | 'export';
+  | 'upload' | 'preprocessing' | 'visualization' | 'notebook' | 'export';
 export type StageStatus = 'done' | 'active' | 'pending';
 
 export interface PipelineInput {
@@ -22,7 +22,6 @@ const ORDER: { id: StageId; label: string }[] = [
   { id: 'upload', label: 'Upload' },
   { id: 'preprocessing', label: 'Preprocessing' },
   { id: 'visualization', label: 'Visualize' },
-  { id: 'analysis', label: 'Analysis' },
   { id: 'notebook', label: 'Notebook' },
   { id: 'export', label: 'Export' },
 ];
@@ -32,8 +31,9 @@ export function derivePipelineState(input: PipelineInput): PipelineStage[] {
     upload: input.hasDataset,
     preprocessing: input.preprocessingDone,
     visualization: input.hasActiveVolume,
-    analysis: input.analysisDone,
-    notebook: input.hasProvenance,
+    // The Notebook absorbed Analysis (TASKS P3-4): it is "done" once either an
+    // analysis has run or anything at all has been recorded.
+    notebook: input.analysisDone || input.hasProvenance,
     export: input.exported,
   };
   return ORDER.map(({ id, label }) => ({

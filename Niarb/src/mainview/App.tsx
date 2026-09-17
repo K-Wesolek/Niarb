@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { UploadPage } from './components/upload/UploadPage';
 import { PreprocessingPage } from './components/preprocessing/PreprocessingPage';
+import { DenoisingPage } from './components/denoising/DenoisingPage';
 import { VisualizationPage } from './components/visualization/VisualizationPage';
-import { AnalysisPage } from './components/analysis/AnalysisPage';
-import { DashboardPage } from './components/dashboard/DashboardPage';
 import { ExportPage } from './components/export/ExportPage';
 import { NotebookPage } from './components/notebook/NotebookPage';
+import { Edu3DBrainPage } from './components/edu3d/Edu3DBrainPage';
+import { ResourcesPage } from './components/resources/ResourcesPage';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { useAppStore } from './stores/appStore';
 import { api } from './services/api';
@@ -89,16 +90,18 @@ function App() {
         return <PageWrapper><UploadPage /></PageWrapper>;
       case 'preprocessing':
         return <PageWrapper><PreprocessingPage /></PageWrapper>;
+      case 'denoising':
+        return <PageWrapper><DenoisingPage /></PageWrapper>;
       case 'visualization':
         return <PageWrapper><VisualizationPage /></PageWrapper>;
-      case 'analysis':
-        return <PageWrapper><AnalysisPage /></PageWrapper>;
-      case 'dashboard':
-        return <PageWrapper><DashboardPage /></PageWrapper>;
       case 'export':
         return <PageWrapper><ExportPage /></PageWrapper>;
       case 'notebook':
         return <PageWrapper><NotebookPage /></PageWrapper>;
+      case 'edu3d':
+        return <PageWrapper><Edu3DBrainPage /></PageWrapper>;
+      case 'resources':
+        return <PageWrapper><ResourcesPage /></PageWrapper>;
       default:
         return <PageWrapper><UploadPage /></PageWrapper>;
     }

@@ -1,12 +1,26 @@
+import { useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
-import { useProvenanceStore } from '../../stores/provenanceStore';
 import { derivePipelineState } from '../../services/pipeline';
-import type { AppPage } from '../../types';
+import { api } from '../../services/api';
+import type { AppPage, SessionAction } from '../../types';
 
 export function PipelineBar() {
-  const { currentPage, setCurrentPage, dataset, activeVolume, preprocessingResults, analysisResults } =
-    useAppStore();
-  const events = useProvenanceStore((s) => s.events);
+  const { currentPage, setCurrentPage, dataset, activeVolume, preprocessingResults,
+    analysisResults, backendStatus } = useAppStore();
+
+  // The recorded session lives in the backend (TASKS P3-6) -- there is no local
+  // mirror to read any more, so the bar asks the real record.
+  const [events, setEvents] = useState<SessionAction[]>([]);
+  useEffect(() => {
+    if (!backendStatus.connected) { setEvents([]); return; }
+    let cancelled = false;
+    const tick = () => api.sessionEvents()
+      .then((e) => { if (!cancelled) setEvents(e); })
+      .catch(() => { if (!cancelled) setEvents([]); });
+    tick();
+    const id = setInterval(tick, 5000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [backendStatus.connected]);
 
   const stages = derivePipelineState({
     currentPage,

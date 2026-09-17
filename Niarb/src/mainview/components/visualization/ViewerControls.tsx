@@ -1,50 +1,56 @@
-import {
-  Eye,
-  EyeOff,
-  Crosshair,
-  Palette,
-  SlidersHorizontal,
-  Tag,
-  Layers,
-  RotateCcw,
-} from 'lucide-react';
+import { Crosshair, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { Tooltip } from '../common/Tooltip';
-import type { ViewMode, SliceAxis } from '../../types';
+import type { ViewMode } from '../../types';
 
-const COLORMAPS = [
-  { id: 'grayscale', name: 'Grayscale', colors: ['#000', '#fff'] },
-  { id: 'hot', name: 'Hot', colors: ['#000', '#f00', '#ff0', '#fff'] },
-  { id: 'cool', name: 'Cool', colors: ['#00f', '#0ff'] },
-  { id: 'jet', name: 'Jet', colors: ['#00f', '#0ff', '#0f0', '#ff0', '#f00'] },
-  { id: 'rdbu', name: 'Red-Blue', colors: ['#2166ac', '#fff', '#b2182b'] },
-];
+/** How the viewer cuts through the brain. 'all' is MRIcroGL's three-up view. */
+export type SliceView = 'all' | 'axial' | 'sagittal' | 'coronal';
 
+/**
+ * Controls that apply to the whole panel: how the brain is cut, and whether
+ * the crosshair is drawn.
+ *
+ * Colormap, opacity and threshold used to live here. They are now per layer,
+ * in the Layers panel, because a single global "overlay opacity" could not
+ * describe a stack of an atlas over a stat map over an anatomy — and a slider
+ * that changes nothing is worse than no slider.
+ */
 export function ViewerControls() {
   const { viewerState, updateViewerState } = useAppStore();
 
   return (
-    <div className="bg-surface-2 border border-line rounded-xl p-4 space-y-5">
-      <h3 className="font-semibold text-ink flex items-center gap-2">
-        <SlidersHorizontal size={18} />
-        Viewer Controls
+    <div className="bg-surface-2 border border-line rounded-xl p-3 space-y-4">
+      <h3 className="font-semibold text-ink text-sm flex items-center gap-2">
+        <SlidersHorizontal size={15} />
+        Viewer
       </h3>
 
       {/* View Mode */}
       <div>
-        <label className="text-sm font-medium text-ink mb-2 block">
-          View Mode
-        </label>
-        <div className="flex gap-2">
+        <label className="text-xs font-medium text-ink mb-1.5 block">View mode</label>
+        <div className="flex gap-1.5">
           {[
-            { mode: '2d' as ViewMode, label: '2D Slices' },
-            { mode: '3d' as ViewMode, label: '3D Brain' },
-            { mode: 'split' as ViewMode, label: 'Split View' },
-          ].map(({ mode, label }) => (
+            {
+              mode: '2d' as ViewMode,
+              label: '2D',
+              hint: 'Orthogonal slices, MRIcroGL-style',
+            },
+            {
+              mode: '3d' as ViewMode,
+              label: '3D',
+              hint: 'Volume rendering of your data, overlays included',
+            },
+            {
+              mode: 'split' as ViewMode,
+              label: '+ Surface',
+              hint: 'Slices next to the educational surface brain',
+            },
+          ].map(({ mode, label, hint }) => (
             <button
               key={mode}
+              title={hint}
               onClick={() => updateViewerState({ mode })}
-              className={`flex-1 px-3 py-2 text-sm rounded-lg transition-colors ${
+              className={`flex-1 px-2 py-1.5 text-xs rounded-lg transition-colors ${
                 viewerState.mode === mode
                   ? 'bg-accent text-white'
                   : 'bg-surface-3 text-ink hover:bg-surface-3'
@@ -56,24 +62,27 @@ export function ViewerControls() {
         </div>
       </div>
 
-      {/* Slice Axis (for 2D) */}
-      {(viewerState.mode === '2d' || viewerState.mode === 'split') && (
+      {/* Slice view */}
+      {viewerState.mode !== '3d' && (
         <div>
-          <label className="text-sm font-medium text-ink mb-2 flex items-center gap-1">
-            Slice Orientation
-            <Tooltip content="Choose how to cut through the brain. Axial = top view, Sagittal = side view, Coronal = front view." />
+          <label className="text-xs font-medium text-ink mb-1.5 flex items-center gap-1">
+            Slices
+            <Tooltip content="All three at once, or a single orientation filling the panel. Axial = from above, Sagittal = from the side, Coronal = from the front." />
           </label>
-          <div className="flex gap-2">
-            {[
-              { axis: 'axial' as SliceAxis, label: 'Axial' },
-              { axis: 'sagittal' as SliceAxis, label: 'Sagittal' },
-              { axis: 'coronal' as SliceAxis, label: 'Coronal' },
-            ].map(({ axis, label }) => (
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                { axis: 'all', label: 'All' },
+                { axis: 'axial', label: 'Ax' },
+                { axis: 'sagittal', label: 'Sag' },
+                { axis: 'coronal', label: 'Cor' },
+              ] as Array<{ axis: SliceView; label: string }>
+            ).map(({ axis, label }) => (
               <button
                 key={axis}
-                onClick={() => updateViewerState({ sliceAxis: axis })}
-                className={`flex-1 px-3 py-2 text-sm rounded-lg transition-colors ${
-                  viewerState.sliceAxis === axis
+                onClick={() => updateViewerState({ sliceView: axis })}
+                className={`px-1 py-1.5 text-xs rounded-lg transition-colors ${
+                  (viewerState.sliceView ?? 'all') === axis
                     ? 'bg-accent text-white'
                     : 'bg-surface-3 text-ink hover:bg-surface-3'
                 }`}
@@ -85,112 +94,34 @@ export function ViewerControls() {
         </div>
       )}
 
-      {/* Colormap */}
-      <div>
-        <label className="text-sm font-medium text-ink mb-2 flex items-center gap-1">
-          <Palette size={14} />
-          Colormap
-          <Tooltip content="The color scheme used to display intensity values. Hot/Jet are good for activation maps. Grayscale is standard for anatomical images." />
-        </label>
-        <div className="space-y-2">
-          {COLORMAPS.map((cm) => (
-            <button
-              key={cm.id}
-              onClick={() => updateViewerState({ colormap: cm.id })}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg transition-colors ${
-                viewerState.colormap === cm.id
-                  ? 'bg-accent-soft border border-accent'
-                  : 'hover:bg-surface-3 border border-transparent'
-              }`}
-            >
-              <div
-                className="w-20 h-4 rounded"
-                style={{
-                  background: `linear-gradient(to right, ${cm.colors.join(', ')})`,
-                }}
-              />
-              <span className="text-sm text-ink">{cm.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Opacity */}
-      <div>
-        <label className="text-sm font-medium text-ink mb-2 flex items-center gap-1">
-          <Layers size={14} />
-          Overlay Opacity: {Math.round(viewerState.opacity * 100)}%
-          <Tooltip content="Control the transparency of activation maps overlaid on the brain." />
-        </label>
+      <label className="flex items-center gap-2.5 cursor-pointer">
         <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.05}
-          value={viewerState.opacity}
-          onChange={(e) => updateViewerState({ opacity: parseFloat(e.target.value) })}
-          className="w-full h-2 bg-surface-3 rounded-lg appearance-none cursor-pointer accent-accent"
+          type="checkbox"
+          checked={viewerState.showCrosshair}
+          onChange={(e) => updateViewerState({ showCrosshair: e.target.checked })}
+          className="w-4 h-4 text-accent rounded focus:ring-accent"
         />
-      </div>
+        <Crosshair size={14} className="text-ink-muted" />
+        <span className="text-xs text-ink">Show crosshair</span>
+      </label>
 
-      {/* Threshold */}
-      <div>
-        <label className="text-sm font-medium text-ink mb-2 flex items-center gap-1">
-          Threshold: {Math.round(viewerState.threshold * 100)}%
-          <Tooltip content="Only show voxels above this intensity value. Increase to see only the strongest activations." />
-        </label>
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.01}
-          value={viewerState.threshold}
-          onChange={(e) => updateViewerState({ threshold: parseFloat(e.target.value) })}
-          className="w-full h-2 bg-surface-3 rounded-lg appearance-none cursor-pointer accent-accent"
-        />
-      </div>
+      <p className="text-[10px] text-ink-muted leading-snug">
+        Colour, opacity and threshold belong to each layer — open a layer in the
+        Layers panel above to change them.
+      </p>
 
-      {/* Toggle Options */}
-      <div className="space-y-3">
-        <label className="flex items-center gap-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={viewerState.showLabels}
-            onChange={(e) => updateViewerState({ showLabels: e.target.checked })}
-            className="w-4 h-4 text-accent rounded focus:ring-accent"
-          />
-          <Tag size={14} className="text-ink-muted" />
-          <span className="text-sm text-ink">Show region labels</span>
-        </label>
-        <label className="flex items-center gap-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={viewerState.showCrosshair}
-            onChange={(e) => updateViewerState({ showCrosshair: e.target.checked })}
-            className="w-4 h-4 text-accent rounded focus:ring-accent"
-          />
-          <Crosshair size={14} className="text-ink-muted" />
-          <span className="text-sm text-ink">Show crosshair</span>
-        </label>
-      </div>
-
-      {/* Reset */}
       <button
         onClick={() =>
           updateViewerState({
             mode: '2d',
-            sliceAxis: 'axial',
-            opacity: 0.7,
-            threshold: 0.5,
-            colormap: 'hot',
-            showLabels: true,
+            sliceView: 'all',
             showCrosshair: true,
           })
         }
-        className="w-full flex items-center justify-center gap-2 px-4 py-2 text-sm text-ink-muted bg-surface-3 rounded-lg hover:bg-surface-3 transition-colors"
+        className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs text-ink-muted bg-surface-3 rounded-lg hover:bg-surface-3 transition-colors"
       >
-        <RotateCcw size={14} />
-        Reset Controls
+        <RotateCcw size={13} />
+        Reset
       </button>
     </div>
   );

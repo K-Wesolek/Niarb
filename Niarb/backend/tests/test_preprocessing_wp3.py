@@ -114,7 +114,17 @@ def test_recommended_pipelines_sane():
     # No 4D-only step recommended for structural.
     for bad in ("motion_correction", "temporal_filtering", "slice_timing"):
         assert bad not in struct
-        assert bad in fmri
+    for good in ("motion_correction", "slice_timing"):
+        assert good in fmri
+
+    # Band-pass and confound regression moved to the Denoising tab, which
+    # resolves the TR and enforces the Nyquist / run-length guards this path
+    # has no idea about. They stay runnable here (ALLOWED, nothing lost) but
+    # must not be recommended, or the user gets the unguarded duplicate.
+    for moved in ("temporal_filtering", "denoising"):
+        assert moved not in fmri, f"{moved} belongs to the Denoising tab now"
+        assert STEP_SPECS[moved]["status_for"]["fmri_4d"] == "allowed"
+        assert STEP_SPECS[moved]["moved_to"] == "denoising_tab"
 
 
 # ===== STEP 3: hard gating in the pipeline itself =====

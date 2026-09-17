@@ -55,7 +55,7 @@ STEP_SPECS: dict[str, dict] = {
         "requires_4d": False,
         "status_for": {STRUCTURAL: RECOMMENDED, FMRI_4D: ALLOWED},
         "reason_not_applicable": "",
-        "default_params": {},
+        "default_params": {"sigma_mm": 40.0, "save_field": True},
         "why": "Removes low-frequency intensity inhomogeneity; most impactful "
                "on structural images.",
         "order_hint": 10,
@@ -67,30 +67,37 @@ STEP_SPECS: dict[str, dict] = {
         "requires_4d": True,
         "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: RECOMMENDED},
         "reason_not_applicable": _4D_ONLY_REASON,
-        "default_params": {"slice_order": "interleaved"},
+        "default_params": {"slice_order": "interleaved", "ref_slice": "middle"},
         "why": "Aligns slices acquired at different times within each TR.",
         "order_hint": 20,
     },
     "motion_correction": {
         "id": "motion_correction",
-        "label": "Motion Correction",
+        "label": "Realign & Unwarp (head motion)",
         "applies_to": [FMRI_4D],
         "requires_4d": True,
         "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: RECOMMENDED},
         "reason_not_applicable": _4D_ONLY_REASON,
-        "default_params": {"reference_volume": "mean"},
-        "why": "Realigns volumes across time to correct head motion.",
+        "default_params": {
+            "reference_volume": "mean",
+            "smoothing_sigma_vox": 1.0,
+            "interpolation_order": 3,
+        },
+        "why": "Realigns volumes across time to correct head motion, and writes "
+               "the six motion parameters plus framewise displacement that the "
+               "quality checks and the denoising tab both read.",
         "order_hint": 30,
     },
     "skull_stripping": {
         "id": "skull_stripping",
-        "label": "Skull Stripping",
+        "label": "Brain Extraction",
         "applies_to": [STRUCTURAL, FMRI_4D],
         "requires_4d": False,
-        "status_for": {STRUCTURAL: RECOMMENDED, FMRI_4D: ALLOWED},
+        "status_for": {STRUCTURAL: RECOMMENDED, FMRI_4D: RECOMMENDED},
         "reason_not_applicable": "",
         "default_params": {},
-        "why": "Removes non-brain tissue; a prerequisite for many analyses.",
+        "why": "Removes non-brain tissue and saves the brain mask as a sidecar; "
+               "a prerequisite for many analyses.",
         "order_hint": 40,
     },
     "spatial_smoothing": {
@@ -101,33 +108,36 @@ STEP_SPECS: dict[str, dict] = {
         "status_for": {STRUCTURAL: ALLOWED, FMRI_4D: RECOMMENDED},
         "reason_not_applicable": "",
         "default_params": {"fwhm": 6},
-        "why": "Increases SNR and inter-subject overlap; standard for fMRI.",
-        "order_hint": 50,
+        "why": "Increases SNR and inter-subject overlap; standard for fMRI. Runs "
+               "after normalization so the kernel is defined in template space.",
+        "order_hint": 95,
     },
     "temporal_filtering": {
         "id": "temporal_filtering",
         "label": "Temporal Filtering",
         "applies_to": [FMRI_4D],
         "requires_4d": True,
-        "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: RECOMMENDED},
+        "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: ALLOWED},
         "reason_not_applicable": _4D_ONLY_REASON,
         "default_params": {"highpass_cutoff": 128},
         "why": "Removes scanner drift / physiological noise from the BOLD "
                "time series.",
         "order_hint": 60,
+        "moved_to": "denoising_tab",
     },
     "denoising": {
         "id": "denoising",
         "label": "Denoising",
         "applies_to": [FMRI_4D],
         "requires_4d": True,
-        "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: RECOMMENDED},
+        "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: ALLOWED},
         "reason_not_applicable": _4D_ONLY_REASON,
         "default_params": {"method": "confound_regression", "n_confounds": 5},
         "why": "Removes nuisance variance (drift + high-variance confound "
                "components) from the BOLD time series so connectivity reflects "
                "signal, not noise.",
         "order_hint": 65,
+        "moved_to": "denoising_tab",
     },
     "tissue_segmentation": {
         "id": "tissue_segmentation",
@@ -136,10 +146,24 @@ STEP_SPECS: dict[str, dict] = {
         "requires_4d": False,
         "status_for": {STRUCTURAL: RECOMMENDED, FMRI_4D: ALLOWED},
         "reason_not_applicable": "",
-        "default_params": {"n_classes": 3},
+        "default_params": {"n_classes": 3, "use_priors": True},
         "why": "Segments CSF / gray / white matter; meaningful on structural "
                "anatomy.",
         "order_hint": 70,
+    },
+    "coregistration": {
+        "id": "coregistration",
+        "label": "Coregistration",
+        "applies_to": [STRUCTURAL, FMRI_4D],
+        "requires_4d": False,
+        "status_for": {STRUCTURAL: ALLOWED, FMRI_4D: RECOMMENDED},
+        "reason_not_applicable": "",
+        "default_params": {"fixed_path": "template", "dof": 6, "bins": 32,
+                           "resample_output": False},
+        "why": "Aligns the functional run to the participant's own structural scan "
+               "(or to the template) so that anatomy, atlases and results share "
+               "one space.",
+        "order_hint": 85,
     },
     "distortion_correction": {
         "id": "distortion_correction",
@@ -160,20 +184,32 @@ STEP_SPECS: dict[str, dict] = {
         "requires_4d": False,
         "status_for": {STRUCTURAL: RECOMMENDED, FMRI_4D: RECOMMENDED},
         "reason_not_applicable": "",
-        "default_params": {},
-        "why": "Resamples into MNI152 space for group / atlas analyses.",
+        "default_params": {"mode": "", "target_resolution_mm": 0},
+        "why": "Resamples into MNI152 space for group / atlas analyses. 4D runs "
+               "default to a pure reslice (which keeps the whole time series); "
+               "structural scans default to a 12-parameter affine fit.",
         "order_hint": 90,
     },
+    # Retired: this id used to be a literal alias of `normalization`, which made
+    # it a fake step. Kept so that old recorded sessions replay as an honest skip
+    # instead of secretly running normalisation. Use `coregistration` (align to
+    # another scan) or `normalization` (align to MNI152) instead.
     "registration": {
         "id": "registration",
-        "label": "Registration",
-        "applies_to": [STRUCTURAL, FMRI_4D],
+        "label": "Registration (retired)",
+        "applies_to": [],
         "requires_4d": False,
-        "status_for": {STRUCTURAL: ALLOWED, FMRI_4D: ALLOWED},
-        "reason_not_applicable": "",
+        "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: NOT_APPLICABLE},
+        "reason_not_applicable": (
+            "Replaced by the explicit Coregistration (align to another scan) and "
+            "Normalization (align to MNI152) steps, which say plainly what they "
+            "align to."
+        ),
         "default_params": {},
-        "why": "Aligns the image to a reference template space.",
+        "why": "Aligns the image to a reference space. Superseded — pick "
+               "Coregistration or Normalization instead.",
         "order_hint": 100,
+        "hidden": True,
     },
 }
 
@@ -207,6 +243,9 @@ def applicable_steps(modality: str) -> list[dict]:
                 "reason": reason,
                 "default_params": copy.deepcopy(spec["default_params"]),
                 "why": spec["why"],
+                "order_hint": spec["order_hint"],
+                "moved_to": spec.get("moved_to", ""),
+                "hidden": bool(spec.get("hidden", False)),
             }
         )
     return out
@@ -218,8 +257,16 @@ def recommended_pipeline(modality: str) -> list[str]:
     Structural -> quality_check, bias_field_correction, skull_stripping,
                    tissue_segmentation, normalization
     fmri_4d    -> quality_check, slice_timing, motion_correction,
-                   spatial_smoothing, temporal_filtering, normalization
+                   skull_stripping, coregistration, normalization,
+                   spatial_smoothing
     (order follows order_hint).
+
+    ``temporal_filtering`` and ``denoising`` are marked ``moved_to =
+    "denoising_tab"``. Now that the tab exists they are ALLOWED, not RECOMMENDED:
+    still runnable here so nothing a user relied on disappears, but the Denoising
+    tab is where band-pass belongs -- it resolves the TR, enforces Nyquist and
+    run-length guards, and explains which frames it threw out. Neither of those
+    protections exists on this path.
     """
     steps = [
         spec["id"]

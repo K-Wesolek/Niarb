@@ -158,6 +158,7 @@ export const useAppStore = create<AppState>()(
   // Viewer
   viewerState: {
     mode: '2d',
+    sliceView: 'all',
     sliceAxis: 'axial',
     sliceIndex: { axial: 90, sagittal: 90, coronal: 90 },
     opacity: 0.7,

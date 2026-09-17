@@ -215,66 +215,6 @@ const DEFAULT_CONNECTIVITY: ConnectivityEdge[] = DEFAULT_CONNECTIVITY_RAW.map(e 
   weight: e.weight,
 })).filter(e => e.from >= 0 && e.to >= 0);
 
-// ===== MNI OBJ Parser =====
-
-function parseMNIOBJ(text: string): BrainMeshData {
-  const tokens = text.trim().split(/\s+/);
-  let i = 0;
-
-  if (tokens[i] === 'P') i++;
-  i += 5; // material properties
-  const nVertices = parseInt(tokens[i++]);
-
-  const positions = new Float32Array(nVertices * 3);
-  for (let v = 0; v < nVertices * 3; v++) {
-    positions[v] = parseFloat(tokens[i++]);
-  }
-
-  const normals = new Float32Array(nVertices * 3);
-  for (let v = 0; v < nVertices * 3; v++) {
-    normals[v] = parseFloat(tokens[i++]);
-  }
-
-  const nPolygons = parseInt(tokens[i++]);
-  const colorFlag = parseInt(tokens[i++]);
-  if (colorFlag === 0) {
-    i += 4;
-  } else if (colorFlag === 1) {
-    i += nVertices * 4;
-  } else if (colorFlag === 2) {
-    i += nPolygons * 4;
-  }
-
-  const endIndices = new Uint32Array(nPolygons);
-  for (let p = 0; p < nPolygons; p++) {
-    endIndices[p] = parseInt(tokens[i++]);
-  }
-
-  const totalIndices = nPolygons > 0 ? endIndices[nPolygons - 1] : 0;
-  const rawIndices = new Uint32Array(totalIndices);
-  for (let idx = 0; idx < totalIndices; idx++) {
-    rawIndices[idx] = parseInt(tokens[i++]);
-  }
-
-  const faces: number[] = [];
-  for (let p = 0; p < nPolygons; p++) {
-    const start = p === 0 ? 0 : endIndices[p - 1];
-    const end = endIndices[p];
-    const size = end - start;
-    if (size === 3) {
-      faces.push(rawIndices[start], rawIndices[start + 1], rawIndices[start + 2]);
-    } else if (size >= 4) {
-      for (let t = 1; t < size - 1; t++) {
-        faces.push(rawIndices[start], rawIndices[start + t], rawIndices[start + t + 1]);
-      }
-    }
-  }
-
-  return { positions, normals, faces: new Uint32Array(faces), nVertices };
-}
-
-// ===== Coloring =====
-
 function applyBrainColors(nVertices: number, positions: Float32Array): Float32Array {
   const colors = new Float32Array(nVertices * 3);
 
@@ -308,28 +248,6 @@ function applyBrainColors(nVertices: number, positions: Float32Array): Float32Ar
     colors[i * 3]     = Math.max(0, Math.min(1, base_r + noise));
     colors[i * 3 + 1] = Math.max(0, Math.min(1, base_g + noise * 0.8));
     colors[i * 3 + 2] = Math.max(0, Math.min(1, base_b + noise * 0.6));
-  }
-  return colors;
-}
-
-function applyThicknessColoring(nVertices: number, values: Float32Array): Float32Array {
-  const colors = new Float32Array(nVertices * 3);
-  let min = Infinity, max = -Infinity;
-  for (let i = 0; i < values.length; i++) {
-    if (values[i] < min) min = values[i];
-    if (values[i] > max) max = values[i];
-  }
-  const range = max - min || 1;
-  for (let i = 0; i < Math.min(nVertices, values.length); i++) {
-    const t = (values[i] - min) / range;
-    let r: number, g: number, b: number;
-    if (t < 0.25) { const s = t / 0.25; r = 0.4 + s * 0.3; g = 0.15 + s * 0.15; b = 0.15; }
-    else if (t < 0.5) { const s = (t - 0.25) / 0.25; r = 0.7 + s * 0.2; g = 0.3 + s * 0.35; b = 0.15 + s * 0.05; }
-    else if (t < 0.75) { const s = (t - 0.5) / 0.25; r = 0.9 + s * 0.1; g = 0.65 + s * 0.2; b = 0.2 + s * 0.15; }
-    else { const s = (t - 0.75) / 0.25; r = 1.0; g = 0.85 + s * 0.15; b = 0.35 + s * 0.55; }
-    colors[i * 3] = r;
-    colors[i * 3 + 1] = g;
-    colors[i * 3 + 2] = b;
   }
   return colors;
 }
@@ -612,9 +530,10 @@ function Scene({
 }
 
 // ===== Data Fetching =====
-
-const MNIOBJ_URL = 'https://raw.githubusercontent.com/tsherif/brainbrowser-playground/master/models/brain-surface.obj';
-const THICKNESS_URL = 'https://raw.githubusercontent.com/tsherif/brainbrowser-playground/master/models/cortical-thickness.txt';
+//
+// The cortical surface comes from the bundled fsaverage5 mesh served by the
+// backend (GET /brain-mesh). Offline-first: there is deliberately no remote
+// fallback -- if the backend is down we say so instead of hitting the network.
 
 // ===== Main Component =====
 
@@ -719,62 +638,31 @@ export function BrainSurfaceViewer({ onRegionClick, showLabels = true, boldValue
       setLoading(true);
       setError(null);
 
-      // Strategy 1: Backend fsaverage5
+      // The bundled fsaverage5 surface, served by the backend. This is the
+      // only source -- see the note above.
       try {
         setLoadMsg('Loading cortical surface from backend...');
         const data = await api.getBrainMesh('aal');
         if (cancelled) return;
-        if (data.vertices.length > 0) {
-          const positions = new Float32Array(data.vertices);
-          const faces = new Uint32Array(data.faces);
-          const nVertices = positions.length / 3;
-          const result: BrainMeshData = {
-            positions, normals: new Float32Array(0), faces, nVertices,
-            vertexColors: applyBrainColors(nVertices, positions),
-          };
-          cachedMeshData = result;
-          setMeshData(result);
-          setLoading(false);
-          return;
+        if (data.vertices.length === 0) {
+          throw new Error('Backend returned an empty mesh');
         }
-      } catch {
-        if (cancelled) return;
-      }
-
-      // Strategy 2: GitHub MNI OBJ
-      try {
-        setLoadMsg('Downloading cortical surface...');
-        const [objRes, thickRes] = await Promise.all([
-          fetch(MNIOBJ_URL),
-          fetch(THICKNESS_URL).catch(() => null),
-        ]);
-        if (cancelled) return;
-        if (!objRes.ok) throw new Error(`HTTP ${objRes.status}`);
-
-        setLoadMsg('Parsing brain surface...');
-        const objText = await objRes.text();
-        if (cancelled) return;
-        await new Promise((r) => setTimeout(r, 10));
-        const parsed = parseMNIOBJ(objText);
-        if (cancelled) return;
-
-        if (thickRes?.ok) {
-          const thickText = await thickRes.text();
-          const vals = new Float32Array(thickText.trim().split(/\s+/).map(Number));
-          if (vals.length >= parsed.nVertices) {
-            parsed.vertexColors = applyThicknessColoring(parsed.nVertices, vals);
-          }
-        }
-        if (!parsed.vertexColors) {
-          parsed.vertexColors = applyBrainColors(parsed.nVertices, parsed.positions);
-        }
-
-        cachedMeshData = parsed;
-        setMeshData(parsed);
+        const positions = new Float32Array(data.vertices);
+        const faces = new Uint32Array(data.faces);
+        const nVertices = positions.length / 3;
+        const result: BrainMeshData = {
+          positions, normals: new Float32Array(0), faces, nVertices,
+          vertexColors: applyBrainColors(nVertices, positions),
+        };
+        cachedMeshData = result;
+        setMeshData(result);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
-        setError('Could not load brain surface. Check internet or start backend.');
+        setError(
+          'Could not load the cortical surface. The Niarb backend must be running ' +
+          '(./run_backend.sh, http://localhost:8645).'
+        );
         setLoading(false);
       }
     }

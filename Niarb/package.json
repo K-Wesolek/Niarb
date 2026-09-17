@@ -1,7 +1,7 @@
 {
-	"name": "electrobun-react-tailwind-vite",
+	"name": "niarb",
 	"version": "1.0.0",
-	"description": "Electrobun app with React, Tailwind CSS, and Vite HMR",
+	"description": "Niarb — desktop fMRI/MRI preprocessing, analysis and visualization",
 	"engines": {
 		"node": ">=20.19.0"
 	},
@@ -25,7 +25,6 @@
 		"nifti-reader-js": "^0.8.0",
 		"react": "^18.3.1",
 		"react-dom": "^18.3.1",
-		"react-router-dom": "^7.13.0",
 		"recharts": "^3.7.0",
 		"three": "^0.160.0",
 		"zustand": "^5.0.11"

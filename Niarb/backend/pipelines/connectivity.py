@@ -25,8 +25,8 @@ def run_connectivity_analysis(
         raise ValueError(f"Unknown connectivity algorithm: {algorithm}")
 
 
-def _load_aal_atlas() -> tuple[str, list[str]]:
-    """Load the bundled AAL parcellation NIfTI path + ordered region names.
+def _load_atlas(atlas_id: str = "aal") -> tuple[str, list[str]]:
+    """Load a bundled parcellation NIfTI path + ordered region names.
 
     Uses the offline, backend-bundled AAL atlas via ``atlas.manager`` (the
     same resolver fixed to read backend/data/atlases/ first). This works with
@@ -46,20 +46,22 @@ def _load_aal_atlas() -> tuple[str, list[str]]:
             get_atlas_nifti_path, get_atlas_label_map, ATLAS_CACHE_DIR,
         )
 
-    nifti_path = get_atlas_nifti_path("aal", ATLAS_CACHE_DIR)
+    atlas_id = str(atlas_id or "aal")
+    nifti_path = get_atlas_nifti_path(atlas_id, ATLAS_CACHE_DIR)
     if not nifti_path:
         raise RuntimeError(
-            "Could not load the AAL atlas NIfTI. The bundled atlas at "
-            "backend/data/atlases/aal.nii.gz is missing or unreadable, and "
-            "no network fallback is available. Connectivity analysis requires "
-            "a real AAL parcellation."
+            f"Could not load the {atlas_id!r} atlas NIfTI. The bundled atlas at "
+            f"backend/data/atlases/{atlas_id}.nii.gz is missing or unreadable, "
+            "and no network fallback is available. Connectivity analysis "
+            "requires a real parcellation."
         )
 
-    label_map = get_atlas_label_map("aal")
+    label_map = get_atlas_label_map(atlas_id)
     if not label_map:
         raise RuntimeError(
-            "Could not load AAL region labels (backend/data/atlases/aal.txt "
-            "missing or empty). Refusing to proceed without real region names."
+            f"Could not load {atlas_id!r} region labels "
+            f"(backend/data/atlases/{atlas_id}.txt missing or empty). Refusing "
+            "to proceed without real region names."
         )
 
     # NiftiLabelsMasker emits one column per non-zero label, in ascending
@@ -71,10 +73,10 @@ def _load_aal_atlas() -> tuple[str, list[str]]:
     return nifti_path, region_names
 
 
-def _extract_roi_timeseries(file_path: str, n_rois: int = 90) -> np.ndarray:
-    """Extract ROI time series from a 4D NIfTI file using the real AAL atlas.
+def _extract_roi_timeseries(file_path: str, atlas_id: str = "aal") -> np.ndarray:
+    """Extract ROI time series from a 4D NIfTI using a real bundled atlas.
 
-    Uses the bundled offline AAL parcellation. There is intentionally NO
+    Uses a bundled offline parcellation. There is intentionally NO
     cubic / random fallback parcellation: a scientifically meaningless
     parcellation produces misleading connectivity results, so this raises
     a clear error instead.
@@ -90,7 +92,7 @@ def _extract_roi_timeseries(file_path: str, n_rois: int = 90) -> np.ndarray:
 
     from nilearn.maskers import NiftiLabelsMasker
 
-    nifti_path, _ = _load_aal_atlas()
+    nifti_path, _ = _load_atlas(atlas_id)
     masker = NiftiLabelsMasker(
         labels_img=nifti_path,
         standardize=True,
@@ -100,18 +102,18 @@ def _extract_roi_timeseries(file_path: str, n_rois: int = 90) -> np.ndarray:
     return timeseries
 
 
-def _get_aal_region_names() -> dict[int, str]:
-    """Map connectivity-matrix row index -> real AAL region name.
+def _get_region_names(atlas_id: str = "aal") -> dict[int, str]:
+    """Map connectivity-matrix row index -> real region name.
 
-    Index ``i`` corresponds to the i-th AAL region in ascending label-value
-    order (the column order produced by NiftiLabelsMasker / matching
+    Index ``i`` corresponds to the i-th region in ascending label-value order
+    (the column order produced by NiftiLabelsMasker / matching
     ``_extract_roi_timeseries``).
     """
     try:
-        _, region_names = _load_aal_atlas()
+        _, region_names = _load_atlas(atlas_id)
         return {i: name for i, name in enumerate(region_names)}
     except Exception as e:
-        logger.error(f"Failed to load AAL region names: {e}")
+        logger.error(f"Failed to load {atlas_id!r} region names: {e}")
         return {}
 
 
@@ -119,6 +121,7 @@ def _run_correlation(parameters: dict, dataset_files: list[str]) -> dict:
     """Compute functional connectivity matrix."""
     method = parameters.get("method", "correlation")
     threshold = float(parameters.get("threshold", 0.3))
+    atlas_id = str(parameters.get("atlas") or "aal")
 
     all_matrices = []
 
@@ -127,7 +130,7 @@ def _run_correlation(parameters: dict, dataset_files: list[str]) -> dict:
         # genuinely unavailable) instead of silently degrading them to the
         # vague "No connectivity matrices computed". These are raised before
         # the broad except below so they propagate to the caller.
-        timeseries = _extract_roi_timeseries(path)
+        timeseries = _extract_roi_timeseries(path, atlas_id)
         try:
             if method == "correlation":
                 matrix = np.corrcoef(timeseries.T)
@@ -172,12 +175,12 @@ def _run_correlation(parameters: dict, dataset_files: list[str]) -> dict:
     strength = np.abs(thresholded).sum(axis=1)
     top_regions = np.argsort(strength)[::-1][:10]
 
-    # Get AAL region names for labeling
-    aal_names = _get_aal_region_names()
+    # Real region names for labeling
+    region_names = _get_region_names(atlas_id)
 
     for idx in top_regions:
         if strength[idx] > 0:
-            region_name = aal_names.get(idx, f"Region {idx}")
+            region_name = region_names.get(idx, f"Region {idx}")
             significant_regions.append({
                 "regionId": int(idx),
                 "regionName": region_name,
@@ -188,14 +191,24 @@ def _run_correlation(parameters: dict, dataset_files: list[str]) -> dict:
             })
 
     summary = (
-        f"Functional connectivity analysis ({method}) identified "
-        f"{n_connections} significant connections among {n_regions} brain regions "
-        f"(threshold: r > {threshold}). "
+        f"Functional connectivity analysis ({method}) on the {atlas_id} "
+        f"parcellation identified {n_connections} connections among "
+        f"{n_regions} brain regions (threshold: |r| >= {threshold}), averaged "
+        f"over {len(all_matrices)} input file(s)."
     )
 
     result = {
-        "metrics": {},
+        "metrics": {
+            "n_regions": int(n_regions),
+            "n_connections": int(n_connections),
+            "atlas": atlas_id,
+            "method": method,
+            "threshold": threshold,
+            "n_inputs": len(all_matrices),
+            "mean_abs_r": round(float(np.abs(mean_matrix).mean()), 6),
+        },
         "connectivityMatrix": mean_matrix.tolist(),
+        "regionNames": [region_names.get(i, f"Region {i}") for i in range(n_regions)],
         "significantRegions": significant_regions,
         "summary": summary,
     }
@@ -212,10 +225,11 @@ def _run_correlation(parameters: dict, dataset_files: list[str]) -> dict:
 def _run_graph_measures(parameters: dict, dataset_files: list[str]) -> dict:
     """Compute graph theory measures on functional connectivity."""
     threshold = float(parameters.get("threshold", 0.3))
+    atlas_id = str(parameters.get("atlas") or "aal")
 
     # First compute connectivity
     connectivity_result = _run_correlation(
-        {"method": "correlation", "threshold": threshold},
+        {"method": "correlation", "threshold": threshold, "atlas": atlas_id},
         dataset_files,
     )
 
@@ -266,11 +280,11 @@ def _run_graph_measures(parameters: dict, dataset_files: list[str]) -> dict:
     hub_score = degree_normalized * 0.5 + clustering * 0.5
     top_hubs = np.argsort(hub_score)[::-1][:10]
 
-    aal_names = _get_aal_region_names()
+    region_names = _get_region_names(atlas_id)
     significant_regions = []
     for idx in top_hubs:
         if hub_score[idx] > 0:
-            region_name = aal_names.get(idx, f"Region {idx}")
+            region_name = region_names.get(idx, f"Region {idx}")
             significant_regions.append({
                 "regionId": int(idx),
                 "regionName": region_name,
@@ -294,11 +308,20 @@ def _run_graph_measures(parameters: dict, dataset_files: list[str]) -> dict:
         summary += "The brain network shows small-world properties (high clustering, short paths)."
 
     result = {
-        "metrics": {},
+        "metrics": {
+            "n_regions": int(n_nodes),
+            "atlas": atlas_id,
+            "threshold": threshold,
+            "mean_degree": round(float(degree.mean()), 4),
+            "mean_clustering": round(float(clustering.mean()), 4),
+            "avg_path_length": round(float(avg_path_length), 4),
+        },
         "connectivityMatrix": matrix.tolist(),
+        "regionNames": connectivity_result.get("regionNames", []),
         "significantRegions": significant_regions,
         "featureImportance": [
-            {"region": f"Region {i}", "importance": float(hub_score[i])}
+            {"region": region_names.get(int(i), f"Region {i}"),
+             "importance": float(hub_score[i])}
             for i in top_hubs
             if hub_score[i] > 0
         ],

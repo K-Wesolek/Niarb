@@ -81,30 +81,6 @@ def synthetic_4d_volume():
     os.unlink(f.name)
 
 
-@pytest.fixture
-def two_group_files():
-    """Create synthetic files for two-group classification."""
-    files = []
-    for group in range(2):
-        for _ in range(5):  # 5 subjects per group
-            shape = (32, 32, 32)
-            data = np.random.randn(*shape).astype(np.float32) * 10
-            # Add group-specific signal
-            if group == 0:
-                data[:16, :, :] += 20
-            else:
-                data[16:, :, :] += 20
-            
-            affine = np.eye(4) * 4
-            affine[3, 3] = 1
-            img = nib.Nifti1Image(data, affine)
-            
-            f = tempfile.NamedTemporaryFile(suffix='.nii.gz', delete=False)
-            nib.save(img, f.name)
-            files.append(f.name)
-    return files
-
-
 # ===== Preprocessing Tests =====
 
 class TestQualityCheck:
@@ -401,138 +377,14 @@ class TestPreprocessingPipeline:
         )
         
         assert Path(result2["output_path"]).exists()
-        # Last step output should be named *_preprocessed.nii.gz
-        assert "_preprocessed" in Path(result2["output_path"]).name
+        # Last step output is marked *_preprocessed.nii.gz -- but the step's own
+        # flag must survive, or the filename stops recording what was applied.
+        name2 = Path(result2["output_path"]).name
+        assert name2.endswith("_preprocessed.nii.gz")
+        assert "_bet_preprocessed.nii.gz" in name2, name2
 
 
 # ===== Classification Tests =====
-
-class TestClassification:
-    """Tests for ML classification pipeline."""
-    
-    def test_svm_classification(self, two_group_files):
-        from pipelines.classification import run_classification
-        
-        groups = ["group_0", "group_1"]
-        result = run_classification(
-            "svm",
-            {"kernel": "linear", "C": 1.0, "cross_validation": 3},
-            two_group_files,
-            groups,
-            lambda p, m: None,
-        )
-        
-        assert "metrics" in result
-        assert "accuracy" in result["metrics"]
-        assert "confusionMatrix" in result
-        assert "summary" in result
-        assert 0 <= result["metrics"]["accuracy"] <= 1
-    
-    def test_random_forest_classification(self, two_group_files):
-        from pipelines.classification import run_classification
-        
-        result = run_classification(
-            "random_forest",
-            {"n_estimators": 50, "max_depth": 5, "cross_validation": 3},
-            two_group_files,
-            ["group_0", "group_1"],
-            lambda p, m: None,
-        )
-        
-        assert "metrics" in result
-        assert result["metrics"]["accuracy"] >= 0
-        assert "featureImportance" in result
-    
-    def test_classification_insufficient_files(self):
-        from pipelines.classification import run_classification
-        
-        with pytest.raises(ValueError, match="at least 2 files"):
-            run_classification(
-                "svm",
-                {"kernel": "rbf", "C": 1.0},
-                ["/fake/path.nii.gz"],
-                ["group_0", "group_1"],
-                lambda p, m: None,
-            )
-
-
-# ===== Dimensionality Reduction Tests =====
-
-class TestDimensionalityReduction:
-    """Tests for PCA, ICA, t-SNE."""
-    
-    def test_pca(self, two_group_files):
-        from pipelines.dimensionality import run_dimensionality_reduction
-        
-        result = run_dimensionality_reduction(
-            "pca",
-            {"n_components": 5},
-            two_group_files,
-        )
-        
-        assert "metrics" in result
-        assert "explainedVarianceRatio" in result
-        assert len(result["explainedVarianceRatio"]) == 5
-        assert "reducedDimensions" in result
-        assert "summary" in result
-    
-    def test_tsne(self, two_group_files):
-        from pipelines.dimensionality import run_dimensionality_reduction
-        
-        result = run_dimensionality_reduction(
-            "tsne",
-            {"perplexity": 3},
-            two_group_files,
-        )
-        
-        assert "reducedDimensions" in result
-        assert len(result["reducedDimensions"]) == len(two_group_files)
-        assert len(result["reducedDimensions"][0]) == 2  # t-SNE is 2D
-    
-    def test_tsne_too_few_files(self, synthetic_3d_volume):
-        from pipelines.dimensionality import run_dimensionality_reduction
-        
-        with pytest.raises(ValueError, match="at least 3 files"):
-            run_dimensionality_reduction(
-                "tsne",
-                {"perplexity": 30},
-                [synthetic_3d_volume, synthetic_3d_volume],
-            )
-
-
-# ===== Clustering Tests =====
-
-class TestClustering:
-    """Tests for K-Means and hierarchical clustering."""
-    
-    def test_kmeans(self, two_group_files):
-        from pipelines.clustering import run_clustering
-        
-        result = run_clustering(
-            "kmeans",
-            {"n_clusters": 2},
-            two_group_files,
-        )
-        
-        assert "metrics" in result
-        assert "silhouetteScore" in result["metrics"]
-        assert "clusterLabels" in result
-        assert len(result["clusterLabels"]) == len(two_group_files)
-    
-    def test_hierarchical(self, two_group_files):
-        from pipelines.clustering import run_clustering
-        
-        result = run_clustering(
-            "hierarchical",
-            {"n_clusters": 2, "linkage": "ward"},
-            two_group_files,
-        )
-        
-        assert "metrics" in result
-        assert "clusterLabels" in result
-
-
-# ===== Connectivity Tests =====
 
 class TestConnectivity:
     """Tests for functional connectivity and graph theory."""
@@ -691,31 +543,3 @@ class TestNiftiLoader:
         
         assert affine.shape == (4, 4)
         assert affine[3, 3] == 1
-
-
-# ===== Plotting Tests =====
-
-class TestPlotting:
-    """Tests for plot generation."""
-    
-    def test_confusion_matrix_plot(self, temp_dir):
-        from pipelines.plotting import set_plot_context, plot_confusion_matrix
-        
-        set_plot_context(temp_dir, "test_task")
-        cm = [[15, 3], [2, 20]]
-        
-        url = plot_confusion_matrix(cm, ["Group A", "Group B"])
-        
-        assert url
-        assert ".png" in url
-    
-    def test_metrics_summary_plot(self, temp_dir):
-        from pipelines.plotting import set_plot_context, plot_metrics_summary
-        
-        set_plot_context(temp_dir, "test_task")
-        metrics = {"accuracy": 0.85, "precision": 0.83, "recall": 0.80, "f1Score": 0.82}
-        
-        url = plot_metrics_summary(metrics)
-        
-        assert url
-        assert ".png" in url

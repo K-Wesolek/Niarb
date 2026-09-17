@@ -1,33 +1,96 @@
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState, useCallback } from 'react';
 import { Niivue, NVImage } from '@niivue/niivue';
 import { getCachedFile } from '../../services/fileCache';
+import { urlForLayer, visibleLayers } from '../../stores/overlayStore';
+import type { OverlayLayer } from '../../stores/overlayStore';
 import type { NiftiVolume } from '../../types';
 
+export interface AtlasLabel {
+  index: number;
+  name: string;
+  color: [number, number, number];
+}
+
+/** What the crosshair readout reports back: the voxel, plus the value each
+ *  visible layer holds there, keyed by the layer's NiiVue name. */
+export interface CrosshairReading {
+  vox: { x: number; y: number; z: number };
+  mm?: { x: number; y: number; z: number };
+  /** layer.name -> raw value at this voxel */
+  values: Record<string, number>;
+}
+
 interface NiiVueViewerProps {
-  volume: NiftiVolume;
-  fileId?: string | null;
+  /** The layer stack this canvas draws, bottom-first. The viewer is a pure
+   *  function of it: it diffs `nv.volumes` by name and touches only what
+   *  changed, so adding an overlay never reloads the anatomy underneath. */
+  layers: OverlayLayer[];
+  /** Fallback base volume, used only when the base layer is a `client-file`
+   *  whose File is no longer in the in-memory cache (e.g. after a reload). */
+  fallbackVolume?: NiftiVolume | null;
   mode: '2d' | '3d' | 'multiplanar';
-  colormap?: string;
-  opacity?: number;
-  onCrosshairChange?: (x: number, y: number, z: number, atlasValue?: number) => void;
+  /** Which slice to show in 2D. 'all' is the MRIcroGL-style multiplanar view;
+   *  the single-axis options replace what the retired canvas viewer offered. */
+  sliceAxis?: 'axial' | 'sagittal' | 'coronal' | 'all';
   showCrosshair?: boolean;
-  atlasVolume?: NiftiVolume | null;
-  showAtlas?: boolean;
-  atlasUrl?: string;
-  /** URL of a statistical map (e.g. seed-correlation F-map, or a file overlay)
-   *  to render on top of the base volume. */
-  statOverlayUrl?: string | null;
-  statOverlayColormap?: string;
-  statOverlayOpacity?: number;
-  /** Display threshold: |value| below this is transparent (cal_min), like FSLeyes. */
-  statOverlayThreshold?: number;
+  onCrosshairChange?: (reading: CrosshairReading) => void;
   /** Imperatively move the crosshair to a voxel. `n` is a nonce so repeated
    *  requests to the same voxel still fire. */
   gotoVoxel?: { x: number; y: number; z: number; n: number } | null;
+  /** Which 4D frame to show on the base layer. */
+  timepoint?: number;
+  /** Called once the WebGL context is up, with the live Niivue instance —
+   *  used for crosshair linking between panels. */
+  onReady?: (nv: Niivue) => void;
+}
+
+/** NiiVue's discrete label colormap. The name matters: an unknown colormap
+ *  silently falls back to a black-to-white ramp, which is what made atlas
+ *  overlays render as a grey blob. `roi_i256` is the one NiiVue 0.68 ships. */
+export const ATLAS_FALLBACK_COLORMAP = 'roi_i256';
+
+/**
+ * Turn the backend label list into a NiiVue `ColorMap`.
+ *
+ * `I` carries the actual parcel values, so sparse parcellations (AAL uses
+ * 2001..9170) colour correctly. Index 0 is background and is given alpha 0
+ * so the anatomy underneath stays visible.
+ */
+export function buildAtlasColorMap(labels: AtlasLabel[]) {
+  const R: number[] = [0];
+  const G: number[] = [0];
+  const B: number[] = [0];
+  const A: number[] = [0];
+  const I: number[] = [0];
+  const names: string[] = ['Background'];
+
+  const sorted = [...labels].sort((a, b) => a.index - b.index);
+  for (const label of sorted) {
+    if (!Number.isFinite(label.index) || label.index <= 0) continue;
+    const [r, g, b] = label.color ?? [255, 255, 255];
+    R.push(r);
+    G.push(g);
+    B.push(b);
+    A.push(255);
+    I.push(label.index);
+    names.push(label.name);
+  }
+  return { R, G, B, A, I, labels: names };
+}
+
+/** Apply the label LUT to a loaded atlas overlay. Non-fatal on failure -- the
+ *  overlay still renders with the discrete fallback colormap. */
+function applyAtlasLut(image: NVImage, labels?: AtlasLabel[]): void {
+  if (!labels || labels.length === 0) return;
+  try {
+    image.setColormapLabel(buildAtlasColorMap(labels) as any);
+  } catch (err) {
+    console.warn('Atlas label LUT could not be applied:', err);
+  }
 }
 
 // Map our colormap names to NiiVue colormap names
-const COLORMAP_MAP: Record<string, string> = {
+export const COLORMAP_MAP: Record<string, string> = {
   grayscale: 'gray',
   hot: 'hot',
   cool: 'cool',
@@ -36,30 +99,44 @@ const COLORMAP_MAP: Record<string, string> = {
   inferno: 'inferno',
   jet: 'actc',
   bone: 'bone',
+  rdbu: 'warm',
 };
 
+/** Layer kinds that carry integer parcel values. Interpolating those invents
+ *  parcels that do not exist, so nearest-neighbour is mandatory. */
+function needsNearest(layers: OverlayLayer[]): boolean {
+  return layers.some(
+    (l) => l.visible && (l.kind === 'atlas' || l.kind === 'segmentation' || l.kind === 'mask'),
+  );
+}
+
+/**
+ * A NiiVue canvas driven declaratively by a layer list.
+ *
+ * The reconciliation effect below replaces the three ad-hoc effects the old
+ * viewer had (base load / atlas load / stat-map load) plus the colormap
+ * rebuild that used to wipe `nv.volumes` and re-load from the file cache —
+ * which is why overlays used to vanish whenever the base colormap changed.
+ */
 export function NiiVueViewer({
-  volume,
-  fileId,
+  layers,
+  fallbackVolume = null,
   mode,
-  colormap = 'grayscale',
-  opacity = 1,
-  onCrosshairChange,
+  sliceAxis = 'all',
   showCrosshair = true,
-  atlasVolume,
-  showAtlas = false,
-  atlasUrl,
-  statOverlayUrl = null,
-  statOverlayColormap = 'warm',
-  statOverlayOpacity = 0.7,
-  statOverlayThreshold = 0.3,
+  onCrosshairChange,
   gotoVoxel = null,
+  timepoint,
+  onReady,
 }: NiiVueViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const nvRef = useRef<Niivue | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const loadedVolumeRef = useRef<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [layerError, setLayerError] = useState<string | null>(null);
+  const onCrosshairRef = useRef(onCrosshairChange);
+  onCrosshairRef.current = onCrosshairChange;
 
   // Initialize NiiVue once
   useEffect(() => {
@@ -73,195 +150,178 @@ export function NiiVueViewer({
       isRadiologicalConvention: false,
     });
 
-    nv.attachToCanvas(canvasRef.current).then(() => {
-      nvRef.current = nv;
-      setReady(true);
-    }).catch((err) => {
-      console.error('NiiVue init failed:', err);
-      setError('Failed to initialize NiiVue WebGL viewer');
-    });
+    nv.attachToCanvas(canvasRef.current)
+      .then(() => {
+        nvRef.current = nv;
+        setReady(true);
+        onReady?.(nv);
+      })
+      .catch((err) => {
+        console.error('NiiVue init failed:', err);
+        setError('Failed to initialize the WebGL viewer. Does this machine have WebGL2?');
+      });
 
     return () => {
       nvRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load volume data when volume/fileId changes
+  /** Load one layer into an NVImage — from a URL, or from the in-memory File
+   *  cache for volumes the user dropped in on the Setup page. */
+  const loadLayer = useCallback(
+    async (layer: OverlayLayer): Promise<NVImage | null> => {
+      const common = {
+        name: layer.name,
+        colormap: COLORMAP_MAP[layer.colormap] || layer.colormap,
+        opacity: layer.opacity,
+      };
+      if (layer.source.type === 'client-file') {
+        const file = getCachedFile(layer.source.fileId);
+        if (file) return NVImage.loadFromFile({ file, ...common } as any);
+        if (fallbackVolume) return buildNVImageFromVolume(fallbackVolume, layer);
+        throw new Error(
+          `"${layer.label}" is no longer in memory. Re-load it on the Setup page, ` +
+            'or add it from disk — Niarb will not silently show something else.',
+        );
+      }
+      const url = urlForLayer(layer);
+      if (!url) throw new Error(`No source for layer "${layer.label}"`);
+      const opts: Record<string, unknown> = { url, ...common };
+      // cal_min/cal_max = the display window. Leaving them at 0/0 lets NiiVue
+      // auto-window from the data, which is what an anatomical base wants.
+      if (layer.threshold.max > 0) {
+        opts.cal_min = layer.threshold.min;
+        opts.cal_max = layer.threshold.max;
+      }
+      if (layer.colormapNegative) opts.colormapNegative = layer.colormapNegative;
+      return NVImage.loadFromUrl(opts as any);
+    },
+    [fallbackVolume],
+  );
+
+  // ---- The one reconciliation effect (SPEC-VIZ §1.2) ----
   useEffect(() => {
     const nv = nvRef.current;
     if (!nv || !ready) return;
-
-    // Avoid reloading the same volume
-    const volumeKey = fileId || 'synthetic';
-    if (loadedVolumeRef.current === volumeKey) return;
-
-    setError(null);
-
-    (async () => {
-      try {
-        let nvImage: NVImage | null = null;
-
-        // Strategy 1: Load original File from cache (best quality)
-        if (fileId) {
-          const cachedFile = getCachedFile(fileId);
-          if (cachedFile) {
-            nvImage = await NVImage.loadFromFile({
-              file: cachedFile,
-              name: cachedFile.name,
-              colormap: COLORMAP_MAP[colormap] || 'gray',
-              opacity: 1,
-            });
-          }
-        }
-
-        // Strategy 2: Build NIfTI buffer from parsed data
-        if (!nvImage) {
-          nvImage = await buildNVImageFromVolume(volume, colormap);
-        }
-
-        if (nvImage) {
-          nv.volumes = [];
-          nv.addVolume(nvImage);
-          nv.updateGLVolume();
-          loadedVolumeRef.current = volumeKey;
-        }
-      } catch (err) {
-        console.error('Failed to load volume into NiiVue:', err);
-        setError('Failed to load volume. Try the Legacy viewer.');
-      }
-    })();
-  }, [volume, fileId, ready]);
-
-  // Track atlas load status for UI feedback
-  const [atlasError, setAtlasError] = useState<string | null>(null);
-  const [atlasLoading, setAtlasLoading] = useState(false);
-
-  // Statistical / file overlay tracked by ref so it coexists with the atlas.
-  const statImageRef = useRef<NVImage | null>(null);
-
-  // Load/remove atlas overlay when showAtlas or atlasUrl changes
-  const atlasLoadedRef = useRef(false);
-  useEffect(() => {
-    const nv = nvRef.current;
-    if (!nv || !ready || nv.volumes.length === 0) return;
-
-    // Remove existing atlas overlays (everything after the primary volume)
-    while (nv.volumes.length > 1) {
-      nv.removeVolume(nv.volumes[nv.volumes.length - 1]);
-    }
-    atlasLoadedRef.current = false;
-    setAtlasError(null);
-
-    if (!showAtlas) {
-      nv.updateGLVolume();
-      return;
-    }
-
-    setAtlasLoading(true);
-
-    (async () => {
-      try {
-        let atlasImage: NVImage | null = null;
-
-        // Strategy 1: Load directly from backend URL (fast, native NIfTI)
-        // Skip HEAD check — Electrobun webview may block HEAD requests but allows GET
-        if (atlasUrl) {
-          try {
-            atlasImage = await NVImage.loadFromUrl({
-              url: atlasUrl,
-              name: 'atlas.nii.gz',
-              colormap: 'roi_i',
-              opacity: 0.5,
-            });
-          } catch (urlErr) {
-            console.warn('Atlas URL load failed, trying fallback:', urlErr);
-          }
-        }
-
-        // Strategy 2: Fallback to building from volume data
-        if (!atlasImage && atlasVolume) {
-          atlasImage = await buildNVImageFromVolume(atlasVolume, 'roi_i', 0.5);
-        }
-
-        if (!atlasImage) {
-          throw new Error(
-            atlasUrl
-              ? 'Cannot load atlas. Is the Python backend running?'
-              : 'No atlas data available. Enable the backend for atlas overlays.'
-          );
-        }
-        nv.addVolume(atlasImage);
-        atlasLoadedRef.current = true;
-        nv.updateGLVolume();
-        setAtlasLoading(false);
-      } catch (err) {
-        console.error('Failed to load atlas overlay:', err);
-        setAtlasError(err instanceof Error ? err.message : 'Atlas load failed');
-        setAtlasLoading(false);
-      }
-    })();
-  }, [showAtlas, atlasUrl, atlasVolume, ready]);
-
-  // Load/remove the statistical (F-map) or file overlay.
-  useEffect(() => {
-    const nv = nvRef.current;
-    if (!nv || !ready || nv.volumes.length === 0) return;
-
-    // Remove a previously-added stat overlay (by object identity).
-    if (statImageRef.current) {
-      try { nv.removeVolume(statImageRef.current); } catch { /* already gone */ }
-      statImageRef.current = null;
-    }
-
-    if (!statOverlayUrl) {
-      nv.updateGLVolume();
-      return;
-    }
-
-    const thr = Math.max(0.01, statOverlayThreshold);
     let cancelled = false;
-    (async () => {
-      try {
-        // cal_min = threshold: NiiVue renders |value| < cal_min transparent, so
-        // only voxels correlated at |r| ≥ threshold show — FSLeyes-style. The map
-        // holds real r everywhere in the brain; background is NaN (transparent).
-        const img = await NVImage.loadFromUrl({
-          url: statOverlayUrl,
-          name: 'overlay.nii.gz',
-          colormap: statOverlayColormap,
-          opacity: statOverlayOpacity,
-          cal_min: thr,
-          cal_max: 1,
-        } as any);
-        if (cancelled) return;
-        // Diverging: positive r = warm (red/yellow), negative r = cool (blue).
-        try {
-          (img as any).colormapNegative = 'winter';
-          (img as any).cal_min = thr;
-          (img as any).cal_max = 1;
-        } catch { /* optional */ }
-        nv.addVolume(img);
-        statImageRef.current = img;
-        nv.updateGLVolume();
-      } catch (err) {
-        console.warn('Stat overlay load failed:', err);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [statOverlayUrl, statOverlayColormap, statOverlayOpacity, ready]);
 
-  // Live threshold: update the overlay's cal_min without reloading, so dragging
-  // the threshold instantly changes what shows (FSLeyes-style).
+    (async () => {
+      const want = visibleLayers(layers);
+
+      // 1. remove layers that are gone or hidden
+      for (const vol of [...nv.volumes]) {
+        if (!want.some((l) => l.name === vol.name)) {
+          try {
+            nv.removeVolume(vol);
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+
+      // 2. add the missing ones, bottom-first
+      let failed: string | null = null;
+      for (const layer of want) {
+        if (nv.volumes.some((v) => v.name === layer.name)) continue;
+        setLoading(true);
+        try {
+          const img = await loadLayer(layer);
+          if (cancelled) return;
+          if (!img) continue;
+          if (layer.labels?.length) applyAtlasLut(img, layer.labels as AtlasLabel[]);
+          nv.addVolume(img);
+        } catch (err) {
+          console.warn(`Layer "${layer.name}" failed to load:`, err);
+          failed =
+            err instanceof Error
+              ? err.message
+              : `"${layer.label}" could not be loaded. Is the backend running?`;
+        }
+      }
+      if (cancelled) return;
+      setLoading(false);
+      setLayerError(failed);
+
+      // 3. update mutable properties in place — never rebuild
+      for (const layer of want) {
+        const vol = nv.volumes.find((v) => v.name === layer.name);
+        if (!vol) continue;
+        const idx = nv.volumes.indexOf(vol);
+        if (vol.opacity !== layer.opacity) nv.setOpacity(idx, layer.opacity);
+        const cmap = COLORMAP_MAP[layer.colormap] || layer.colormap;
+        if (!layer.labels?.length && vol.colormap !== cmap) {
+          try {
+            nv.setColormap(vol.id, cmap);
+          } catch {
+            /* an unknown colormap must not take the viewer down */
+          }
+        }
+        if (layer.colormapNegative) {
+          try {
+            nv.setColormapNegative(vol.id, layer.colormapNegative);
+          } catch {
+            /* optional */
+          }
+        }
+        if (layer.threshold.max > 0) {
+          (vol as any).cal_min = layer.threshold.min;
+          (vol as any).cal_max = layer.threshold.max;
+        }
+      }
+
+      // 4. enforce z-order (volumes[0] is the base NiiVue draws underneath)
+      want.forEach((layer, i) => {
+        const vol = nv.volumes.find((v) => v.name === layer.name);
+        if (vol && nv.volumes.indexOf(vol) !== i) nv.setVolume(vol, i);
+      });
+
+      // Label images must never be interpolated — a blended parcel value is a
+      // region that does not exist.
+      try {
+        nv.setInterpolation(needsNearest(layers));
+      } catch {
+        /* older builds */
+      }
+      nv.updateGLVolume();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [layers, ready, loadLayer]);
+
+  // Live threshold drags: cheap in-place cal_min/cal_max write, no reload.
+  const thresholdKey = layers
+    .map((l) => `${l.name}:${l.threshold.min}:${l.threshold.max}:${l.opacity}`)
+    .join('|');
   useEffect(() => {
     const nv = nvRef.current;
-    const img = statImageRef.current;
-    if (!nv || !img) return;
-    const thr = Math.max(0.01, statOverlayThreshold);
+    if (!nv || !ready) return;
+    for (const layer of layers) {
+      const vol = nv.volumes.find((v) => v.name === layer.name);
+      if (!vol) continue;
+      if (layer.threshold.max > 0) {
+        (vol as any).cal_min = layer.threshold.min;
+        (vol as any).cal_max = layer.threshold.max;
+      }
+      const idx = nv.volumes.indexOf(vol);
+      if (vol.opacity !== layer.opacity) nv.setOpacity(idx, layer.opacity);
+    }
+    nv.updateGLVolume();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thresholdKey, ready]);
+
+  // 4D frame selection on the base volume.
+  useEffect(() => {
+    const nv = nvRef.current;
+    if (!nv || !ready || timepoint == null || nv.volumes.length === 0) return;
     try {
-      (img as any).cal_min = thr;
-      nv.updateGLVolume();
-    } catch { /* overlay gone */ }
-  }, [statOverlayThreshold]);
+      nv.setFrame4D(nv.volumes[0].id, timepoint);
+    } catch {
+      /* 3D volume — nothing to scrub */
+    }
+  }, [timepoint, ready]);
 
   // Imperatively move the crosshair to a typed-in voxel.
   useEffect(() => {
@@ -278,103 +338,68 @@ export function NiiVueViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gotoVoxel?.n, ready]);
 
-  // Update colormap — NiiVue requires recreating the NVImage with new colormap
-  const colormapRef = useRef(colormap);
-  useEffect(() => {
-    const nv = nvRef.current;
-    if (!nv || nv.volumes.length === 0 || colormap === colormapRef.current) return;
-    colormapRef.current = colormap;
-
-    (async () => {
-      try {
-        const existingVolume = nv.volumes[0];
-        const cachedFile = fileId ? getCachedFile(fileId) : null;
-        let newImage: NVImage | null = null;
-
-        if (cachedFile) {
-          newImage = await NVImage.loadFromFile({
-            file: cachedFile,
-            name: cachedFile.name,
-            colormap: COLORMAP_MAP[colormap] || 'gray',
-            opacity: 1,
-          });
-        } else {
-          newImage = await buildNVImageFromVolume(volume, colormap);
-        }
-
-        if (newImage) {
-          nv.volumes = [];
-          nv.addVolume(newImage);
-
-          // Re-add atlas overlay if active
-          if (showAtlas && atlasLoadedRef.current) {
-            if (atlasVolume) {
-              const atlasImage = await buildNVImageFromVolume(atlasVolume, 'roi_i', 0.5);
-              nv.addVolume(atlasImage);
-            }
-          }
-          nv.updateGLVolume();
-        }
-      } catch (err) {
-        console.warn('Colormap update failed:', err);
-      }
-    })();
-  }, [colormap, volume, fileId, showAtlas, atlasVolume]);
-
-  // Update slice type on mode change
+  // Slice type / render mode
   useEffect(() => {
     const nv = nvRef.current;
     if (!nv || !ready) return;
-
     if (mode === '3d') {
       nv.setSliceType(nv.sliceTypeRender);
-    } else {
-      nv.setSliceType(nv.sliceTypeMultiplanar);
+      return;
     }
-  }, [mode, ready]);
+    const byAxis = {
+      axial: nv.sliceTypeAxial,
+      coronal: nv.sliceTypeCoronal,
+      sagittal: nv.sliceTypeSagittal,
+      all: nv.sliceTypeMultiplanar,
+    } as const;
+    nv.setSliceType(byAxis[sliceAxis] ?? nv.sliceTypeMultiplanar);
+  }, [mode, sliceAxis, ready]);
 
-  // Update crosshair visibility
+  // Crosshair visibility
   useEffect(() => {
     const nv = nvRef.current;
     if (!nv) return;
     nv.setCrosshairWidth(showCrosshair ? 1 : 0);
   }, [showCrosshair]);
 
-  // Listen for crosshair changes from NiiVue
+  // Crosshair readout: report the value of EVERY visible layer at the voxel,
+  // keyed by layer name, so the panel can name the atlas parcel and read the
+  // stat map at the same spot.
   useEffect(() => {
     const nv = nvRef.current;
     if (!nv || !ready) return;
 
     nv.onLocationChange = (data: any) => {
-      if (data?.vox && onCrosshairChange) {
-        // NiiVue 0.68 `values` is an array of {name, value, id, ...} objects,
-        // one per volume. Find the atlas overlay by name (robust to overlay
-        // order) and read its integer parcel value.
-        let atlasVal: number | undefined;
-        const vals = data.values;
-        if (Array.isArray(vals)) {
-          const atlasEntry = vals.find(
-            (e: any) => e && typeof e === 'object' && e.name === 'atlas.nii.gz',
-          );
-          const raw = atlasEntry
-            ? atlasEntry.value
-            : (typeof vals[1] === 'object' ? vals[1]?.value : vals[1]);
-          if (raw != null && Number.isFinite(raw)) atlasVal = Math.round(raw);
+      const cb = onCrosshairRef.current;
+      if (!data?.vox || !cb) return;
+      const values: Record<string, number> = {};
+      if (Array.isArray(data.values)) {
+        for (const entry of data.values) {
+          if (entry && typeof entry === 'object' && typeof entry.name === 'string') {
+            const v = Number(entry.value);
+            if (Number.isFinite(v)) values[entry.name] = v;
+          }
         }
-        onCrosshairChange(
-          Math.round(data.vox[0]),
-          Math.round(data.vox[1]),
-          Math.round(data.vox[2]),
-          atlasVal,
-        );
       }
+      const mm = Array.isArray(data.mm)
+        ? { x: data.mm[0], y: data.mm[1], z: data.mm[2] }
+        : undefined;
+      cb({
+        vox: {
+          x: Math.round(data.vox[0]),
+          y: Math.round(data.vox[1]),
+          z: Math.round(data.vox[2]),
+        },
+        mm,
+        values,
+      });
     };
-  }, [onCrosshairChange, ready]);
+  }, [ready]);
 
   if (error) {
     return (
       <div className="w-full h-full bg-black flex items-center justify-center">
-        <p className="text-signal-neg text-sm">{error}</p>
+        <p className="text-signal-neg text-sm px-4 text-center">{error}</p>
       </div>
     );
   }
@@ -382,14 +407,14 @@ export function NiiVueViewer({
   return (
     <div className="w-full h-full bg-black relative">
       <canvas ref={canvasRef} className="w-full h-full" />
-      {atlasLoading && (
+      {loading && (
         <div className="absolute top-2 right-2 bg-black/70 text-white text-xs px-2 py-1 rounded">
-          Loading atlas overlay...
+          Loading layer…
         </div>
       )}
-      {atlasError && (
-        <div className="absolute top-2 right-2 bg-viewer-error-bg text-signal-neg text-xs px-2 py-1 rounded max-w-[250px]">
-          {atlasError}
+      {layerError && (
+        <div className="absolute bottom-2 left-2 right-2 bg-viewer-error-bg text-signal-neg text-xs px-2 py-1.5 rounded">
+          {layerError}
         </div>
       )}
     </div>
@@ -397,15 +422,18 @@ export function NiiVueViewer({
 }
 
 /**
- * Build NVImage from our parsed volume data using createNiftiArray.
- * Used as fallback for primary volume and for atlas overlay.
+ * Build an NVImage from an already-parsed volume. Only used when a
+ * `client-file` layer has lost its File — we still have the parsed data, so
+ * showing it is honest; showing a different file would not be.
  */
-async function buildNVImageFromVolume(volume: NiftiVolume, colormap: string, overlayOpacity: number = 1): Promise<NVImage> {
+async function buildNVImageFromVolume(
+  volume: NiftiVolume,
+  layer: OverlayLayer,
+): Promise<NVImage> {
   const [nx, ny, nz] = volume.shape;
   const nt = volume.timepoints || 1;
   const pixDims = volume.header.pixDims;
 
-  // Flatten affine to 1D array (row-major, 4x4 = 16 elements)
   const affine: number[] = [];
   if (volume.header.affine && volume.header.affine.length >= 3) {
     for (let row = 0; row < 4; row++) {
@@ -426,18 +454,15 @@ async function buildNVImageFromVolume(volume: NiftiVolume, colormap: string, ove
 
   // datatypeCode 16 = FLOAT32
   const niftiArray = NVImage.createNiftiArray(dims, pDims, affine, 16 as any, volume.data);
-
-  // Get a proper ArrayBuffer (not a view into a larger buffer)
   const buffer = niftiArray.buffer.slice(
     niftiArray.byteOffset,
-    niftiArray.byteOffset + niftiArray.byteLength
+    niftiArray.byteOffset + niftiArray.byteLength,
   );
 
-  const cmapName = COLORMAP_MAP[colormap] || colormap;
   return NVImage.loadFromUrl({
     url: buffer as any,
-    name: overlayOpacity < 1 ? 'atlas.nii' : 'volume.nii',
-    colormap: cmapName,
-    opacity: overlayOpacity,
-  });
+    name: layer.name,
+    colormap: COLORMAP_MAP[layer.colormap] || layer.colormap,
+    opacity: layer.opacity,
+  } as any);
 }

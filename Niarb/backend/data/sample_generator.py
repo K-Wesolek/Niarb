@@ -6,8 +6,6 @@ data:
 
   (A) structural T1  -> backend/data/samples/sample_t1.nii.gz
   (B) 4D resting fMRI -> backend/data/samples/sample_rest_4d.nii.gz
-  (group) multi-subject 2-class set used by classification golden path:
-          backend/data/samples/group/{groupA,groupB}/subjNN.nii.gz
 
 No real small resting-state dataset is obtainable offline here, so the 4D
 fMRI is *synthesised on the real AAL 2mm MNI grid*: each AAL region gets its
@@ -34,10 +32,8 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 SAMPLE_T1 = SAMPLES_DIR / "sample_t1.nii.gz"
 SAMPLE_REST = SAMPLES_DIR / "sample_rest_4d.nii.gz"
-GROUP_DIR = SAMPLES_DIR / "group"
 
 REST_TIMEPOINTS = 36
-GROUP_N_PER_CLASS = 8
 
 
 def _aal_img():
@@ -129,55 +125,17 @@ def _build_rest_4d() -> Path:
     return SAMPLE_REST
 
 
-def _build_group() -> Path:
-    """Multi-subject 2-class dataset for the classification golden path.
-
-    Group A vs Group B differ by a reproducible structured intensity effect
-    inside the AAL grey-matter mask, so SVM/RandomForest can separate them.
-    """
-    aal = _aal_img()
-    labels = np.asarray(aal.dataobj)
-    brain = labels != 0
-    # Downsample grid 3x for tiny per-subject volumes
-    sub_labels = labels[::3, ::3, ::3]
-    sub_brain = sub_labels != 0
-    affine = aal.affine.copy()
-    affine[:3, :3] *= 3.0
-    shape = sub_labels.shape
-
-    for cls, name in [(0, "groupA"), (1, "groupB")]:
-        d = GROUP_DIR / name
-        d.mkdir(parents=True, exist_ok=True)
-        for s in range(GROUP_N_PER_CLASS):
-            rng = np.random.RandomState(1000 * cls + s)
-            vol = rng.randn(*shape).astype(np.float32) * 20.0 + 500.0
-            # Class-discriminative shift inside the brain mask
-            vol[sub_brain] += (60.0 if cls == 1 else 0.0)
-            img = nib.Nifti1Image(vol, affine)
-            nib.save(img, str(d / f"subj{s:02d}.nii.gz"))
-    logger.info("Generated group dataset under %s", GROUP_DIR)
-    return GROUP_DIR
-
-
 def ensure_samples() -> None:
     """Generate any missing bundled sample files (idempotent)."""
     if not SAMPLE_T1.exists() or SAMPLE_T1.stat().st_size == 0:
         _build_t1()
     if not SAMPLE_REST.exists() or SAMPLE_REST.stat().st_size == 0:
         _build_rest_4d()
-    a = GROUP_DIR / "groupA"
-    b = GROUP_DIR / "groupB"
-    if not (a.exists() and b.exists()
-            and len(list(a.glob("*.nii.gz"))) >= GROUP_N_PER_CLASS
-            and len(list(b.glob("*.nii.gz"))) >= GROUP_N_PER_CLASS):
-        _build_group()
 
 
 def list_samples() -> list[dict]:
     """Return metadata for the bundled samples (id/name/modality/path/desc)."""
     ensure_samples()
-    group_a = sorted(str(p) for p in (GROUP_DIR / "groupA").glob("*.nii.gz"))
-    group_b = sorted(str(p) for p in (GROUP_DIR / "groupB").glob("*.nii.gz"))
     return [
         {
             "id": "sample_t1",
@@ -200,19 +158,6 @@ def list_samples() -> list[dict]:
                 "on the real AAL 2mm MNI grid with structured network signals. "
                 "Use for preprocessing and functional connectivity."
             ),
-        },
-        {
-            "id": "sample_group_2class",
-            "name": "Example 2-group dataset (classification)",
-            "modality": "group",
-            "path": str(GROUP_DIR),
-            "description": (
-                f"Two groups of {GROUP_N_PER_CLASS} subjects each with a "
-                "reproducible discriminative effect. Use for SVM / Random "
-                "Forest classification."
-            ),
-            "groupA": group_a,
-            "groupB": group_b,
         },
     ]
 
