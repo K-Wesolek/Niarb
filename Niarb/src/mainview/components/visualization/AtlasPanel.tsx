@@ -3,6 +3,7 @@ import { Loader2, Map as MapIcon } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 import { PanelSection } from './PanelSection';
+import { usePersistentState } from '../../stores/uiStateStore';
 import { defaultsForKind, layerNameFor, useOverlayStore } from '../../stores/overlayStore';
 import type { AtlasLabelEntry, PanelId } from '../../stores/overlayStore';
 
@@ -12,6 +13,10 @@ interface AtlasEntry {
   description: string;
   region_count: number;
 }
+
+/** Parcellations not offered in the viewer. Destrieux is a surface-scale
+ *  sulcal/gyral atlas; on volumetric scans it is unreadable noise. */
+const HIDDEN_IN_VIEWER = new Set(['destrieux']);
 
 interface Props {
   panel: PanelId;
@@ -39,7 +44,7 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
   const addNotification = useAppStore((s) => s.addNotification);
 
   const [atlases, setAtlases] = useState<AtlasEntry[]>([]);
-  const [selected, setSelected] = useState<string>('harvard_oxford');
+  const [selected, setSelected] = usePersistentState<string>('viz.atlas.selected', 'harvard_oxford');
   const [loading, setLoading] = useState(false);
   const [thresholdSupported, setThresholdSupported] = useState(false);
   const [threshold, setThreshold] = useState<number | null>(null);
@@ -60,7 +65,9 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
     if (!backendStatus.connected) return;
     api
       .getAvailableAtlases()
-      .then((list) => setAtlases(list as AtlasEntry[]))
+      .then((list) =>
+        setAtlases((list as AtlasEntry[]).filter((a) => !HIDDEN_IN_VIEWER.has(a.id))),
+      )
       .catch(() => setAtlases([]));
   }, [backendStatus.connected]);
 
@@ -99,6 +106,20 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
     },
     [addNotification],
   );
+
+  // A restored layer stack (tab switch, reload, resume) already has an atlas
+  // layer: re-read its labels and keep the user's threshold, not the default.
+  const restoredAtlasId =
+    atlasLayer?.source.type === 'atlas' ? atlasLayer.source.atlasId : null;
+  useEffect(() => {
+    if (!restoredAtlasId || !backendStatus.connected) return;
+    const userThreshold =
+      atlasLayer?.source.type === 'atlas' ? atlasLayer.source.threshold ?? null : null;
+    void loadMeta(restoredAtlasId).then((meta) => {
+      if (meta?.info?.supports_threshold && userThreshold != null) setThreshold(userThreshold);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restoredAtlasId, backendStatus.connected, panel]);
 
   const applyAtlas = async (atlasId: string) => {
     const meta = await loadMeta(atlasId);

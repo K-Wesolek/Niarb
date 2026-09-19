@@ -163,8 +163,8 @@ def test_markdown_contains_labels_and_params():
     assert "Preprocessing chain: motion_correction" in md
     assert "Graph measures on the FC matrix" in md
     assert "fwhm" in md and "highpass_cutoff" in md
-    # UI rendered as inline narrative, not a code step
-    assert "→ Switched viewer to 3D, enabled AAL overlay" in md
+    # Navigation never enters the notebook (it is not a reproducible choice)
+    assert "Switched viewer to 3D" not in md
     # 5 actions, 1 UI -> 4 numbered steps
     assert md.count("## Step ") == 4
 
@@ -197,8 +197,9 @@ def test_script_compiles_and_has_key_calls():
     for needle in ("run_preprocessing_pipeline", "NIARB_BACKEND",
                    "'motion_correction'", "'spatial_smoothing'",
                    "'temporal_filtering'",
-                   "NiftiLabelsMasker", "np.corrcoef", "# (UI)"):
+                   "NiftiLabelsMasker", "np.corrcoef"):
         assert needle in src, needle
+    assert "Switched viewer to 3D" not in src
     # The old hand-copied numeric cores must be gone — they were the thing
     # that silently drifted away from the real implementation.
     for stale in ("center_of_mass", "_com_ref"):

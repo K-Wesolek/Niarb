@@ -477,6 +477,13 @@ def _emit_action_code(a: Action, seen: dict, idx: int) -> str:
 # UI narrative
 # ---------------------------------------------------------------------------
 
+def _is_nav(a: Action) -> bool:
+    """Navigation recorded by older sessions — omitted from every export."""
+    from .recorder import is_navigation
+
+    return a.category == "ui" and is_navigation(a.kind)
+
+
 def _ui_narrative(a: Action) -> str:
     p = a.params or {}
     extra = ""
@@ -557,6 +564,8 @@ def to_markdown(session: Session) -> str:
 
     step_no = 0
     for a in session.actions:
+        if _is_nav(a):
+            continue
         if a.category == "ui":
             out.append(_ui_narrative(a))
             out.append("")
@@ -682,6 +691,8 @@ def to_notebook(session: Session) -> dict:
 
     step_no = 0
     for a in session.actions:
+        if _is_nav(a):
+            continue
         if a.category == "ui":
             cells.append(_md_cell(f"_{_ui_narrative(a)}_"))
             continue
@@ -737,6 +748,8 @@ def to_script(session: Session) -> str:
 
     step_no = 0
     for a in session.actions:
+        if _is_nav(a):
+            continue
         if a.category == "ui":
             parts.append(f"# (UI) {_ui_narrative(a)}")
             parts.append("")

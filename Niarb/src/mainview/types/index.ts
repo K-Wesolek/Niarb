@@ -49,6 +49,15 @@ export interface DatasetFile {
   label?: string;
   /** Server-side file path after uploading to backend */
   serverPath?: string;
+  /** Where the file came from. Preprocessing outputs are added to the session
+   *  automatically so they can be picked as the next input or viewed. */
+  origin?: 'upload' | 'sample' | 'preprocessed';
+  /** For preprocessing outputs: the step that wrote it and the file it came from. */
+  sourceStep?: string;
+  derivedFromId?: string;
+  /** Set when rebuilding the in-browser volume from the backend failed
+   *  (file deleted, backend gone) — the UI stops waiting for it. Not persisted. */
+  restoreFailed?: boolean;
 }
 
 export interface Dataset {
@@ -314,7 +323,8 @@ export interface AnalysisResult {
 
 // ===== Visualization =====
 
-export type ViewMode = '2d' | '3d' | 'split';
+/** '2d' = slices only; '2d3d' = slices plus a 3D render of the same layers. */
+export type ViewMode = '2d' | '2d3d';
 export type SliceAxis = 'axial' | 'sagittal' | 'coronal';
 /** 'all' is the three-up multiplanar view; the rest fill the panel. */
 export type SliceView = 'all' | SliceAxis;

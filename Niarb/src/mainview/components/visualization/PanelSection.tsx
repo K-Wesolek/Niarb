@@ -1,6 +1,6 @@
-import { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 interface Props {
   icon: ReactNode;
@@ -28,7 +28,8 @@ export function PanelSection({
   defaultOpen = true,
   children,
 }: Props) {
-  const [open, setOpen] = useState(defaultOpen);
+  // Remembered, so a section the user opened is still open after a tab switch.
+  const [open, setOpen] = usePersistentState(`viz.section.${title}`, defaultOpen);
 
   return (
     <div className="border border-line rounded-lg bg-surface-2">

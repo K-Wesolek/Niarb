@@ -26,6 +26,7 @@ import {
   RESOURCE_TOOLS,
   type ResourceTool,
 } from './resourcesContent';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 function LinkRow({ tool }: { tool: ResourceTool }) {
   const [copied, setCopied] = useState(false);
@@ -146,7 +147,7 @@ function ToolCard({
 }
 
 export function ResourcesPage() {
-  const [expanded, setExpanded] = useState<string[]>([RESOURCE_TOOLS[0].id]);
+  const [expanded, setExpanded] = usePersistentState<string[]>('resources.expanded', [RESOURCE_TOOLS[0].id]);
 
   const toggle = (id: string) =>
     setExpanded((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));

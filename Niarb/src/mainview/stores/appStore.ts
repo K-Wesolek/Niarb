@@ -26,6 +26,9 @@ interface AppState {
   addFiles: (files: DatasetFile[]) => void;
   updateFile: (id: string, updates: Partial<DatasetFile>) => void;
   removeFile: (id: string) => void;
+  /** Add a file the backend already holds (e.g. a preprocessing output) unless
+   *  a file with the same server path is in the session. Returns its id. */
+  ensureServerFile: (file: Omit<DatasetFile, 'id' | 'loaded'> & { id?: string }) => string;
   clearAllFiles: () => void;
 
   // Active volume (currently viewed)
@@ -62,7 +65,7 @@ interface AppState {
 
 export const useAppStore = create<AppState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
   // Navigation
   currentPage: 'upload',
   setCurrentPage: (page) => set({ currentPage: page }),
@@ -110,6 +113,19 @@ export const useAppStore = create<AppState>()(
         },
       };
     }),
+  ensureServerFile: (file) => {
+    const existing = get().dataset?.files.find(
+      (f) => f.serverPath && f.serverPath === file.serverPath,
+    );
+    if (existing) return existing.id;
+    const id =
+      file.id ??
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : Math.random().toString(36).substring(2, 9));
+    get().addFiles([{ ...file, id, loaded: false }]);
+    return id;
+  },
   removeFile: (id) =>
     set((state) => {
       if (!state.dataset) return state;
@@ -203,6 +219,9 @@ export const useAppStore = create<AppState>()(
         // rehydrated from the backend or re-loaded by the user on next session.
         currentPage: state.currentPage,
         viewerState: state.viewerState,
+        // The volume itself is rebuilt from the backend on start-up
+        // (services/sessionRestore.ts); only which file was open is kept.
+        activeFileId: state.activeFileId,
         sidebarCollapsed: state.sidebarCollapsed,
         theme: state.theme,
         // Store only file metadata (names, sizes, groups) — NOT volume data.
@@ -213,9 +232,11 @@ export const useAppStore = create<AppState>()(
             name: f.name,
             size: f.size,
             format: f.format,
-            group: f.group,
             label: f.label,
             serverPath: f.serverPath,
+            origin: f.origin,
+            sourceStep: f.sourceStep,
+            derivedFromId: f.derivedFromId,
             // Never persist these — will be re-parsed on demand:
             loaded: false,
             volume: undefined,
@@ -246,6 +267,15 @@ export const useAppStore = create<AppState>()(
         })),
         preprocessingResults: state.preprocessingResults,
       }),
+      // v1: ViewMode became '2d' | '2d3d' ('3d' alone and '+ Surface' were removed).
+      version: 1,
+      migrate: (persisted: unknown) => {
+        const vs = (persisted as { viewerState?: { mode?: string } } | null)?.viewerState;
+        if (vs && vs.mode !== '2d' && vs.mode !== '2d3d') {
+          vs.mode = vs.mode === '3d' ? '2d3d' : '2d';
+        }
+        return persisted as never;
+      },
     },
   ),
 );

@@ -5,6 +5,7 @@ import type { AtlasConnectivityResult } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 import { qcPlotUrl } from '../preprocessing/QcPanel';
 import { PanelSection } from './PanelSection';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 /** The four measures nilearn can compute for a single subject. `tangent` is
  *  absent on purpose: it needs a group, and the backend rejects it. */
@@ -61,9 +62,9 @@ export function AtlasConnectivityPanel({
   const addNotification = useAppStore((s) => s.addNotification);
   const setCurrentPage = useAppStore((s) => s.setCurrentPage);
 
-  const [kind, setKind] = useState('correlation');
-  const [split, setSplit] = useState(false);
-  const [resampling, setResampling] = useState<'data' | 'labels'>('data');
+  const [kind, setKind] = usePersistentState('viz.matrix.kind', 'correlation');
+  const [split, setSplit] = usePersistentState('viz.matrix.split', false);
+  const [resampling, setResampling] = usePersistentState<'data' | 'labels'>('viz.matrix.resampling', 'data');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<AtlasConnectivityResult | null>(null);
   const [showInfo, setShowInfo] = useState(false);

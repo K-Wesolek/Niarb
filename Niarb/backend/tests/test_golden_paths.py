@@ -71,7 +71,7 @@ def test_samples_offline_metadata():
     ids = {s["id"] for s in samples}
     assert {"sample_t1", "sample_rest_fmri"} <= ids
     for s in samples:
-        assert s["modality"] in ("structural", "fmri_rest")
+        assert s["modality"] in ("structural", "fmri_rest", "fmri_4d")
         assert Path(s["path"]).exists()
 
 

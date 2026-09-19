@@ -22,6 +22,7 @@ from pipelines._base import (
 __all__ = [
     "bias_field_correction",
     "brain_extraction",
+    "estimate_brain_mask",
     "spatial_smoothing",
     "tissue_segmentation",
 ]
@@ -126,18 +127,118 @@ def bias_field_correction(img, parameters, output_dir, out_name, base_name):
 
 # ===== 2.3 brain extraction (step id stays skull_stripping) =====
 
-def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=None):
-    """nilearn-based brain masking; always writes the mask as a sidecar."""
-    from scipy.ndimage import binary_dilation
+def _parse_bounds(raw) -> tuple[float, float, float, float, float, float] | None:
+    """[x0, x1, y0, y1, z0, z1] as fractions of the image's world extent.
 
-    data = np.asarray(img.dataobj, dtype=np.float32)
-    mask_type = parameters.get("mask_type") or (
-        "epi" if data.ndim == 4 else "whole-brain"
+    x runs left→right, y posterior→anterior, z inferior→superior (RAS), so the
+    same box means the same part of the head whatever the file's orientation.
+    ``None`` (or the full [0,1] box) means "no manual limit".
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        vals = [float(v) for v in raw]
+    except (TypeError, ValueError):
+        raise StepNotApplicableError(
+            "skull_stripping", "bounds must be six numbers [x0, x1, y0, y1, z0, z1] between 0 and 1."
+        )
+    if len(vals) != 6:
+        raise StepNotApplicableError(
+            "skull_stripping", "bounds must be six numbers [x0, x1, y0, y1, z0, z1] between 0 and 1."
+        )
+    vals = [min(1.0, max(0.0, v)) for v in vals]
+    for lo, hi in ((vals[0], vals[1]), (vals[2], vals[3]), (vals[4], vals[5])):
+        if hi - lo < 0.05:
+            raise StepNotApplicableError(
+                "skull_stripping", "The selected box is too thin — widen it before estimating the mask."
+            )
+    if vals == [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]:
+        return None
+    return tuple(vals)  # type: ignore[return-value]
+
+
+def world_fraction_grid(shape3, affine) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-voxel position as a 0..1 fraction of the image's RAS bounding box."""
+    i = np.arange(shape3[0], dtype=np.float32)[:, None, None]
+    j = np.arange(shape3[1], dtype=np.float32)[None, :, None]
+    k = np.arange(shape3[2], dtype=np.float32)[None, None, :]
+    a = np.asarray(affine, dtype=np.float64)
+    corners = np.array(
+        [[x, y, z, 1.0] for x in (0, shape3[0] - 1) for y in (0, shape3[1] - 1) for z in (0, shape3[2] - 1)]
     )
-    apply_mask = bool(parameters.get("apply", True))
-    dilate = int(parameters.get("dilate_voxels", 0))
+    world = corners @ a.T
+    out = []
+    for axis in range(3):
+        coord = (a[axis, 0] * i + a[axis, 1] * j + a[axis, 2] * k + a[axis, 3]).astype(np.float32)
+        lo, hi = float(world[:, axis].min()), float(world[:, axis].max())
+        out.append((coord - lo) / (hi - lo if hi > lo else 1.0))
+    return out[0], out[1], out[2]
 
-    if mask_type == "epi":
+
+def _box_mask(shape3, affine, bounds, ellipsoid: bool) -> np.ndarray:
+    fx, fy, fz = world_fraction_grid(shape3, affine)
+    x0, x1, y0, y1, z0, z1 = bounds
+    if ellipsoid:
+        cx, cy, cz = (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2
+        rx, ry, rz = (x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2
+        return ((fx - cx) / rx) ** 2 + ((fy - cy) / ry) ** 2 + ((fz - cz) / rz) ** 2 <= 1.0
+    return (fx >= x0) & (fx <= x1) & (fy >= y0) & (fy <= y1) & (fz >= z0) & (fz <= z1)
+
+
+def _manual_mask(img, data: np.ndarray, box: np.ndarray, intensity_pct: float) -> np.ndarray:
+    """User-guided mask: bright tissue inside the user's box, cleaned up."""
+    from scipy.ndimage import (
+        binary_closing,
+        binary_fill_holes,
+        binary_opening,
+        gaussian_filter,
+        label,
+    )
+
+    ref = data.mean(axis=3) if data.ndim == 4 else data
+    smoothed = gaussian_filter(ref.astype(np.float32), sigma=1.0)
+    inside = smoothed[box & (smoothed > 0)]
+    if inside.size == 0:
+        raise StepNotApplicableError(
+            "skull_stripping", "The selected box contains no signal — move it over the brain."
+        )
+    thr = float(np.percentile(inside, min(95.0, max(0.0, intensity_pct))))
+    mask = box & (smoothed > thr)
+    mask = binary_opening(mask, iterations=1)
+    labels, n = label(mask)
+    if n > 1:
+        sizes = np.bincount(labels.ravel())
+        sizes[0] = 0
+        mask = labels == int(sizes.argmax())
+    mask = binary_fill_holes(binary_closing(mask, iterations=2))
+    return mask & box
+
+
+def estimate_brain_mask(img, parameters: dict | None = None):
+    """The brain mask brain extraction would apply, without writing anything.
+
+    Returns ``(mask, method, mask_type)``. Shared by the step itself and by the
+    ``/preprocessing/mask-preview`` route, so what the user adjusted in the
+    preview is exactly what gets applied.
+
+    Parameters: ``mask_type`` ('' auto | whole-brain | epi | gm | manual),
+    ``bounds`` [x0,x1,y0,y1,z0,z1] RAS fractions, ``ellipsoid`` (manual only),
+    ``intensity_pct`` (manual only), ``dilate_voxels``, ``erode_voxels``.
+    """
+    from scipy.ndimage import binary_dilation, binary_erosion
+
+    parameters = parameters or {}
+    data = np.asarray(img.dataobj, dtype=np.float32)
+    mask_type = parameters.get("mask_type") or ("epi" if data.ndim == 4 else "whole-brain")
+    bounds = _parse_bounds(parameters.get("bounds"))
+    shape3 = data.shape[:3]
+
+    if mask_type == "manual":
+        box = _box_mask(shape3, img.affine, bounds or (0, 1, 0, 1, 0, 1),
+                        bool(parameters.get("ellipsoid", True)))
+        mask = _manual_mask(img, data, box, float(parameters.get("intensity_pct", 35)))
+        mask_method = "manual_box_threshold"
+    elif mask_type == "epi":
         mask, mask_method = brain_mask_for(img, "fmri_4d", return_method=True)
     elif mask_type == "gm":
         from nilearn.masking import compute_brain_mask
@@ -149,16 +250,33 @@ def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=
     else:
         mask, mask_method = brain_mask_for(img, "structural", return_method=True)
 
+    if bounds is not None and mask_type != "manual":
+        mask = mask & _box_mask(shape3, img.affine, bounds, False)
+        mask_method += "+manual_bounds"
+
+    erode = int(parameters.get("erode_voxels", 0) or 0)
+    if erode > 0:
+        mask = binary_erosion(mask, iterations=erode)
+    dilate = int(parameters.get("dilate_voxels", 0) or 0)
     if dilate > 0:
         mask = binary_dilation(mask, iterations=dilate)
+    return np.asarray(mask, dtype=bool), mask_method, mask_type
+
+
+def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=None):
+    """nilearn-based (or user-guided) brain masking; always writes the mask."""
+    data = np.asarray(img.dataobj, dtype=np.float32)
+    apply_mask = bool(parameters.get("apply", True))
+    dilate = int(parameters.get("dilate_voxels", 0) or 0)
+    mask, mask_method, mask_type = estimate_brain_mask(img, parameters)
 
     frac = float(mask.sum()) / float(mask.size)
     if frac < 0.02:
         raise StepNotApplicableError(
             "skull_stripping",
             f"The estimated brain mask covers only {frac * 100:.1f}% of the image, "
-            "which is almost certainly wrong — try bias-field correction first, or "
-            "check that the image is a brain scan.",
+            "which is almost certainly wrong — preview the mask and adjust the box, "
+            "try bias-field correction first, or check that the image is a brain scan.",
         )
 
     zooms = [float(z) for z in img.header.get_zooms()[:3]]
@@ -192,6 +310,7 @@ def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=
             "brain_fraction": round(frac, 4),
             "voxels_zeroed": voxels_zeroed,
             "dilate_voxels": dilate,
+            "manual_bounds": list(_parse_bounds(parameters.get("bounds")) or []),
             "applied": apply_mask,
         },
         "sidecars": [{"kind": "brain_mask", "path": str(mask_path)}],

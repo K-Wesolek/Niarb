@@ -1,20 +1,18 @@
-import { useState } from 'react';
-import { Download, Trash2, ScrollText, Server, AlertTriangle, FlaskConical } from 'lucide-react';
+import { Download, Trash2, ScrollText, Server, AlertTriangle } from 'lucide-react';
 import { PageLayout } from '../layout/PageLayout';
 import { useAppStore } from '../../stores/appStore';
 import { NotebookFeed } from './NotebookFeed';
-import { AnalysisRunnerPanel } from './AnalysisRunnerPanel';
 import { useSessionFeed } from './useSessionFeed';
 import { api } from '../../services/api';
 
 /**
  * The Notebook (TASKS P3-4 … P3-7).
  *
- * This page absorbed the old Analysis and Dashboard tabs. It is both the place
- * where first-level analyses are launched and the reproducible record of
- * everything that has been run -- preprocessing, denoising, QC, atlases, ROIs
- * and connectivity -- printed step by step with its real outputs and the exact
- * library call behind each one.
+ * The reproducible record of everything that has been run -- preprocessing,
+ * denoising, QC, atlases, ROIs, connectivity and the plots and maps made in
+ * the viewer -- printed step by step with its real outputs and the exact
+ * library call behind each one. Analyses are run from the Visualize tab;
+ * navigation and view toggles are never recorded.
  *
  * The Edu 3D Brain is deliberately absent: browsing an educational brain is not
  * a data operation and never enters this record.
@@ -23,7 +21,6 @@ export function NotebookPage() {
   const { backendStatus, addNotification } = useAppStore();
   const connected = backendStatus.connected;
   const feed = useSessionFeed(connected);
-  const [view, setView] = useState<'report' | 'run'>('report');
 
   const empty = feed.events.length === 0;
 
@@ -66,22 +63,10 @@ export function NotebookPage() {
     </button>
   );
 
-  const tab = (id: 'report' | 'run', label: string, Icon: typeof ScrollText) => (
-    <button
-      onClick={() => setView(id)}
-      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-token ${
-        view === id ? 'bg-accent text-white' : 'text-ink-muted hover:bg-surface-3'
-      }`}
-    >
-      <Icon size={14} />
-      {label}
-    </button>
-  );
-
   return (
     <PageLayout
       title="Notebook"
-      subtitle="Run first-level analyses — and keep the reproducible record of every step"
+      subtitle="The reproducible record of every step that changed or analysed your data"
       actions={
         !empty && connected ? (
           <div className="flex items-center gap-2">
@@ -99,11 +84,6 @@ export function NotebookPage() {
         ) : undefined
       }
     >
-      <div className="flex items-center gap-2 mb-3">
-        {tab('report', 'Report', ScrollText)}
-        {tab('run', 'Run analysis', FlaskConical)}
-      </div>
-
       {!connected && (
         <div className="mb-3 flex items-start gap-2 text-xs text-signal-warn border border-line rounded-token px-3 py-2">
           <AlertTriangle size={13} className="mt-0.5 shrink-0" />
@@ -122,9 +102,7 @@ export function NotebookPage() {
         </div>
       )}
 
-      {view === 'run' ? (
-        <AnalysisRunnerPanel onRecorded={feed.refresh} />
-      ) : connected && !empty ? (
+      {connected && !empty ? (
         <>
           <div className="mb-3 flex items-center gap-2 text-xs text-ink-muted bg-accent-soft border border-accent rounded-token px-3 py-2">
             <Server size={12} className="text-accent" />
@@ -148,8 +126,8 @@ export function NotebookPage() {
           <ScrollText size={40} className="text-accent mb-3" />
           <p className="text-sm max-w-md">
             This notebook fills itself as you work. Load data, run preprocessing or
-            denoising, activate an atlas, or run an analysis — each scientific step
-            is recorded here with its real outputs and the code that produced it.
+            denoising, apply an atlas, or compute a map or matrix in the viewer — each
+            step is recorded here with its real outputs and the code that produced it.
           </p>
         </div>
       ) : null}

@@ -26,8 +26,9 @@ router = APIRouter()
 async def samples_list():
     """List bundled example datasets so the app works with zero user data.
 
-    Returns a list of {id, name, modality, path, description}. modality is
-    one of 'structural' | 'fmri_rest' | 'group'.
+    Returns a list of {id, name, modality, path, description, featured,
+    stage, use_for}. ``featured`` marks the real datasets the Setup page shows;
+    ``stage`` is 'raw' | 'clean' | 'synthetic'.
     """
     from data.sample_generator import list_samples
     try:
@@ -35,17 +36,8 @@ async def samples_list():
     except Exception as e:
         logger.error(f"Failed to list samples: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not prepare sample datasets")
-    # Public-facing list (omit internal group file arrays from the summary)
-    return [
-        {
-            "id": s["id"],
-            "name": s["name"],
-            "modality": s["modality"],
-            "path": s["path"],
-            "description": s["description"],
-        }
-        for s in samples
-    ]
+    keys = ("id", "name", "modality", "path", "description", "featured", "stage", "use_for")
+    return [{k: s.get(k) for k in keys} for s in samples]
 
 
 @router.post("/samples/load/{sample_id}")
@@ -53,9 +45,7 @@ async def samples_load(sample_id: str):
     """Load a bundled sample into the upload area.
 
     Mirrors the /upload contract so the frontend can consume samples exactly
-    like an uploaded file. For single-file samples (structural / fmri_rest)
-    returns {id, path, format} like /upload. For the 'group' sample returns
-    {id, format:'group', files:[{path,label}], groups:[a,b]}.
+    like an uploaded file: returns {id, path, format} like /upload.
     """
     import shutil
     from data.sample_generator import get_sample
@@ -63,31 +53,6 @@ async def samples_load(sample_id: str):
     sample = await asyncio.to_thread(get_sample, sample_id)
     if sample is None:
         raise HTTPException(status_code=404, detail="Sample not found")
-
-    if sample["modality"] == "group":
-        out = []
-        for label, key in ((0, "groupA"), (1, "groupB")):
-            for src in sorted(sample.get(key, [])):
-                file_id = str(uuid.uuid4())
-                dest = UPLOAD_DIR / f"{file_id}_{Path(src).name}"
-                shutil.copyfile(src, dest)
-                out.append({"id": file_id, "path": str(dest), "label": label})
-        record_data_op(
-            kind="load_sample",
-            label=f"Loaded bundled group sample '{sample_id}'",
-            params={"sample_id": sample_id, "modality": "group",
-                    "groups": ["groupA", "groupB"],
-                    "labels": [int(o["label"]) for o in out]},
-            inputs=[],
-            outputs=[o["path"] for o in out],
-            why="Bundled multi-subject 2-class dataset loaded for analysis.",
-        )
-        return {
-            "id": sample_id,
-            "format": "group",
-            "files": out,
-            "groups": ["groupA", "groupB"],
-        }
 
     src = sample["path"]
     file_id = str(uuid.uuid4())

@@ -1,6 +1,5 @@
 import { useAppStore } from '../../stores/appStore';
 import type { AppPage } from '../../types';
-import { api } from '../../services/api';
 import {
   Upload,
   Settings2,
@@ -49,23 +48,12 @@ export function Sidebar() {
   const { currentPage, setCurrentPage, sidebarCollapsed, toggleSidebar, backendStatus } =
     useAppStore();
 
-  // WP2: nav transitions are UI-only events the backend can't observe.
-  // Fire-and-forget — never block the route change.
-  //
-  // The two pages below the separator are exempt: they touch no data, so
-  // "Navigated to edu3d" in the reproducible notebook would be noise between
-  // the steps that actually changed a file (TASKS P5-4).
+  // Navigation is deliberately NOT recorded: the notebook holds only what
+  // matters for reproducing the data and the visualisations, not which tab
+  // the user clicked.
   const handleNavigate = (page: AppPage) => {
     if (page === currentPage) return;
     setCurrentPage(page);
-    const recordable = !eduNav.some((item) => item.page === page);
-    if (backendStatus.connected && recordable) {
-      api.sessionRecordAction({
-        kind: 'page_navigate',
-        label: `Navigated to ${page}`,
-        params: { from: currentPage, to: page },
-      }).catch(() => {/* silent */});
-    }
   };
 
   const renderNav = ({ page, label, icon: Icon, description }: NavItem) => (

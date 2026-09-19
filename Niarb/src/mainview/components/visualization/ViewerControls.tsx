@@ -1,14 +1,13 @@
 import { Crosshair, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { Tooltip } from '../common/Tooltip';
-import type { ViewMode } from '../../types';
 
 /** How the viewer cuts through the brain. 'all' is MRIcroGL's three-up view. */
 export type SliceView = 'all' | 'axial' | 'sagittal' | 'coronal';
 
 /**
  * Controls that apply to the whole panel: how the brain is cut, and whether
- * the crosshair is drawn.
+ * the crosshair is drawn. 2D vs 2D + 3D lives in the viewer toolbar.
  *
  * Colormap, opacity and threshold used to live here. They are now per layer,
  * in the Layers panel, because a single global "overlay opacity" could not
@@ -25,33 +24,26 @@ export function ViewerControls() {
         Viewer
       </h3>
 
-      {/* View Mode */}
+      {/* Slice view */}
       <div>
-        <label className="text-xs font-medium text-ink mb-1.5 block">View mode</label>
-        <div className="flex gap-1.5">
-          {[
-            {
-              mode: '2d' as ViewMode,
-              label: '2D',
-              hint: 'Orthogonal slices, MRIcroGL-style',
-            },
-            {
-              mode: '3d' as ViewMode,
-              label: '3D',
-              hint: 'Volume rendering of your data, overlays included',
-            },
-            {
-              mode: 'split' as ViewMode,
-              label: '+ Surface',
-              hint: 'Slices next to the educational surface brain',
-            },
-          ].map(({ mode, label, hint }) => (
+        <label className="text-xs font-medium text-ink mb-1.5 flex items-center gap-1">
+          Slices
+          <Tooltip content="All three at once, or a single orientation filling the panel. Axial = from above, Sagittal = from the side, Coronal = from the front." />
+        </label>
+        <div className="grid grid-cols-4 gap-1.5">
+          {(
+            [
+              { axis: 'all', label: 'All' },
+              { axis: 'axial', label: 'Ax' },
+              { axis: 'sagittal', label: 'Sag' },
+              { axis: 'coronal', label: 'Cor' },
+            ] as Array<{ axis: SliceView; label: string }>
+          ).map(({ axis, label }) => (
             <button
-              key={mode}
-              title={hint}
-              onClick={() => updateViewerState({ mode })}
-              className={`flex-1 px-2 py-1.5 text-xs rounded-lg transition-colors ${
-                viewerState.mode === mode
+              key={axis}
+              onClick={() => updateViewerState({ sliceView: axis })}
+              className={`px-1 py-1.5 text-xs rounded-lg transition-colors ${
+                (viewerState.sliceView ?? 'all') === axis
                   ? 'bg-accent text-white'
                   : 'bg-surface-3 text-ink hover:bg-surface-3'
               }`}
@@ -61,38 +53,6 @@ export function ViewerControls() {
           ))}
         </div>
       </div>
-
-      {/* Slice view */}
-      {viewerState.mode !== '3d' && (
-        <div>
-          <label className="text-xs font-medium text-ink mb-1.5 flex items-center gap-1">
-            Slices
-            <Tooltip content="All three at once, or a single orientation filling the panel. Axial = from above, Sagittal = from the side, Coronal = from the front." />
-          </label>
-          <div className="grid grid-cols-4 gap-1.5">
-            {(
-              [
-                { axis: 'all', label: 'All' },
-                { axis: 'axial', label: 'Ax' },
-                { axis: 'sagittal', label: 'Sag' },
-                { axis: 'coronal', label: 'Cor' },
-              ] as Array<{ axis: SliceView; label: string }>
-            ).map(({ axis, label }) => (
-              <button
-                key={axis}
-                onClick={() => updateViewerState({ sliceView: axis })}
-                className={`px-1 py-1.5 text-xs rounded-lg transition-colors ${
-                  (viewerState.sliceView ?? 'all') === axis
-                    ? 'bg-accent text-white'
-                    : 'bg-surface-3 text-ink hover:bg-surface-3'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <label className="flex items-center gap-2.5 cursor-pointer">
         <input

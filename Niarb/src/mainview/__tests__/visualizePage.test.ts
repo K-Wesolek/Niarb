@@ -18,10 +18,13 @@ import { OverlayManager } from '../components/visualization/OverlayManager';
  */
 
 describe('Visualize page composes', () => {
-  it('renders without a volume and points at Upload rather than an empty viewer', () => {
+  it('renders without a volume and points at Setup rather than an empty viewer', () => {
     const html = renderToStaticMarkup(createElement(VisualizationPage));
-    expect(html).toContain('No Data Loaded');
-    expect(html).toContain('Go to Upload');
+    expect(html).toContain('No data loaded');
+    expect(html).toContain('Go to Setup');
+    // The redundant page banner is gone (every pixel goes to the viewer).
+    expect(html).not.toContain('Brain Visualization');
+    expect(html).not.toContain('Explore your brain data interactively');
   });
 
   it('renders an empty layer stack with the add-layer affordance', () => {
@@ -29,6 +32,10 @@ describe('Visualize page composes', () => {
     expect(html).toContain('Layers');
     expect(html).toContain('No layers yet');
     expect(html).toContain('Add a layer on top of the stack');
+    // One-click adds, no "treat new file as" question.
+    expect(html).toContain('MNI152');
+    expect(html).toContain('From disk');
+    expect(html).not.toContain('Treat the new file as');
   });
 
   it('never records anything to the session just by being rendered', async () => {

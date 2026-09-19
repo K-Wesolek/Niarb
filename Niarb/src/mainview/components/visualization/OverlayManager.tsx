@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Brain,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
   FolderOpen,
+  History,
   Layers,
-  Map as MapIcon,
-  Plus,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
+import { usePersistentState } from '../../stores/uiStateStore';
 import {
   KIND_LABEL,
   baseName,
@@ -39,12 +41,48 @@ const CONTINUOUS_COLORMAPS = [
   { id: 'blue', name: 'Blue' },
 ];
 
-const OVERLAY_KINDS: Array<{ id: LayerKind; label: string; hint: string }> = [
-  { id: 'preprocessed', label: 'Preprocessed volume', hint: 'An output of the preprocessing or denoising chain' },
-  { id: 'statmap', label: 'Statistical map', hint: 'A correlation / F map, thresholded like FSLeyes' },
-  { id: 'mask', label: 'Mask', hint: 'A binary mask — brain mask, ROI mask' },
-  { id: 'segmentation', label: 'Segmentation', hint: 'A label image, e.g. tissue classes' },
-];
+/** CSS gradient that previews a colormap in the layer row. */
+const COLORMAP_SWATCH: Record<string, string> = {
+  gray: 'linear-gradient(90deg,#000,#fff)',
+  warm: 'linear-gradient(90deg,#7f0000,#ff3b00,#ffd400)',
+  hot: 'linear-gradient(90deg,#000,#d00,#ff0,#fff)',
+  cool: 'linear-gradient(90deg,#0ff,#f0f)',
+  winter: 'linear-gradient(90deg,#00f,#0f8)',
+  viridis: 'linear-gradient(90deg,#440154,#31688e,#35b779,#fde725)',
+  plasma: 'linear-gradient(90deg,#0d0887,#9c179e,#ed7953,#f0f921)',
+  inferno: 'linear-gradient(90deg,#000004,#781c6d,#ed6925,#fcffa4)',
+  bone: 'linear-gradient(90deg,#000,#546478,#fff)',
+  red: 'linear-gradient(90deg,#000,#f00)',
+  green: 'linear-gradient(90deg,#000,#0f0)',
+  blue: 'linear-gradient(90deg,#000,#00f)',
+  roi_i256:
+    'linear-gradient(90deg,#e6194b,#3cb44b,#ffe119,#4363d8,#f58231,#911eb4,#46f0f0,#f032e6)',
+};
+
+const KIND_TONE: Record<LayerKind, string> = {
+  base: 'bg-surface-3 text-ink',
+  preprocessed: 'bg-accent-soft text-accent',
+  mask: 'bg-signal-neg-soft text-signal-neg',
+  segmentation: 'bg-signal-warn-soft text-signal-warn',
+  statmap: 'bg-signal-warn-soft text-signal-warn',
+  atlas: 'bg-signal-pos-soft text-signal-pos',
+  template: 'bg-surface-3 text-ink',
+};
+
+/**
+ * What a file most likely is, from its name — so adding a layer never asks the
+ * user to classify it first. Only decides the starting colormap/threshold;
+ * every one of those stays editable on the layer.
+ */
+export function inferLayerKind(path: string): LayerKind {
+  const name = baseName(path).toLowerCase();
+  if (/(^|[_\-.])(mask|brainmask)([_\-.]|$)|_bet_mask|desc-brain_mask/.test(name)) return 'mask';
+  if (/(^|[_\-.])(seg|dseg|aseg|labels?|parc|probseg)([_\-.]|$)/.test(name)) return 'segmentation';
+  if (/(zstat|tstat|fstat|zmap|tmap|fmap|corr|seed|stat|cope|pe\d*|effect|_r_|pval)/.test(name)) {
+    return 'statmap';
+  }
+  return 'preprocessed';
+}
 
 interface Props {
   panel: PanelId;
@@ -68,13 +106,15 @@ export function OverlayManager({ panel, sessionOutputs = [] }: Props) {
   const backendStatus = useAppStore((s) => s.backendStatus);
   const addNotification = useAppStore((s) => s.addNotification);
 
-  const [addOpen, setAddOpen] = useState(false);
+  const [sessionOpen, setSessionOpen] = usePersistentState('viz.layers.sessionOpen', false);
 
   // Top of the list = top of the stack.
   const ordered = useMemo(
     () => [...layers].sort((a, b) => b.order - a.order),
     [layers],
   );
+
+  const hasTemplate = layers.some((l) => l.kind === 'template');
 
   const addFromPath = (path: string, kind: LayerKind, label?: string) => {
     const source = { type: 'server-path' as const, path };
@@ -91,15 +131,14 @@ export function OverlayManager({ panel, sessionOutputs = [] }: Props) {
       visible: true,
       ...defaultsForKind(kind),
     });
-    setAddOpen(false);
   };
 
   const addTemplate = async () => {
     const source = { type: 'template' as const };
     const name = layerNameFor('template', source);
-    if (layers.some((l) => l.name === name)) {
-      addNotification('info', 'The MNI152 template is already a layer here.');
-      setAddOpen(false);
+    const existing = layers.find((l) => l.name === name);
+    if (existing) {
+      update(panel, existing.id, { visible: !existing.visible });
       return;
     }
     try {
@@ -124,47 +163,102 @@ export function OverlayManager({ panel, sessionOutputs = [] }: Props) {
         e instanceof Error ? e.message : 'The MNI152 template could not be loaded.',
       );
     }
-    setAddOpen(false);
   };
 
   const addFromDisk = async () => {
     const path = await api.pickFile();
     if (!path) return;
-    addFromPath(path, 'statmap');
-    addNotification('success', `Overlay added: ${baseName(path)}`);
+    const kind = inferLayerKind(path);
+    addFromPath(path, kind);
+    addNotification('success', `Layer added: ${baseName(path)} (${KIND_LABEL[kind]})`);
   };
 
+  const quick =
+    'flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-40';
+
   return (
-    <div className="border border-line rounded-lg bg-surface-2">
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-line">
-        <Layers size={14} className="text-accent" />
-        <h3 className="text-sm font-semibold text-ink">Layers</h3>
-        <span className="text-[10px] text-ink-muted">panel {panel}</span>
+    <div className="border border-accent/40 rounded-xl bg-surface-2 shadow-sm">
+      <div className="flex items-center gap-2 px-3 py-2.5 border-b border-line">
+        <Layers size={18} className="text-accent" />
+        <h3 className="text-base font-semibold text-ink">Layers</h3>
+        <span className="text-[11px] text-ink-muted">
+          panel {panel} · {layers.length} layer{layers.length === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      {/* Add a layer — always visible, one click each. */}
+      <div className="grid grid-cols-3 gap-2 px-3 py-2.5 border-b border-line">
         <button
-          onClick={() => setAddOpen((v) => !v)}
-          className="ml-auto flex items-center gap-1 px-2 py-1 text-xs rounded-lg border border-line bg-surface hover:bg-surface-3 text-ink transition-colors"
-          title="Add a layer on top of the stack"
+          onClick={addTemplate}
+          disabled={!backendStatus.connected}
+          className={`${quick} ${
+            hasTemplate
+              ? 'border-accent bg-accent-soft text-accent'
+              : 'border-line bg-surface hover:bg-surface-3 text-ink'
+          }`}
+          title="Overlay the bundled MNI152 2 mm brain template (click again to hide it)"
         >
-          <Plus size={12} /> Add
+          <Brain size={16} /> MNI152
+        </button>
+        <button
+          onClick={() => setSessionOpen(!sessionOpen)}
+          disabled={sessionOutputs.length === 0}
+          className={`${quick} ${
+            sessionOpen
+              ? 'border-accent bg-accent-soft text-accent'
+              : 'border-line bg-surface hover:bg-surface-3 text-ink'
+          }`}
+          title="Add a scan, preprocessing output, mask or segmentation from this session"
+        >
+          <History size={16} /> Session
+        </button>
+        <button
+          onClick={addFromDisk}
+          disabled={!backendStatus.connected}
+          className={`${quick} border-line bg-surface hover:bg-surface-3 text-ink`}
+          title="Add a layer on top of the stack — open a NIfTI from anywhere on disk (e.g. an FSL map)"
+        >
+          <FolderOpen size={16} /> From disk
         </button>
       </div>
 
-      {addOpen && (
-        <AddLayerMenu
-          panel={panel}
-          sessionOutputs={sessionOutputs}
-          backendConnected={backendStatus.connected}
-          onAddPath={addFromPath}
-          onAddTemplate={addTemplate}
-          onAddDisk={addFromDisk}
-          onClose={() => setAddOpen(false)}
-        />
+      {sessionOpen && sessionOutputs.length > 0 && (
+        <div className="px-3 py-2 border-b border-line bg-surface space-y-1 max-h-48 overflow-y-auto">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] uppercase tracking-wide text-ink-muted">
+              From this session
+            </span>
+            <button
+              onClick={() => setSessionOpen(false)}
+              className="text-ink-muted hover:text-ink"
+              title="Close"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          {sessionOutputs.map((o) => {
+            const kind = o.kind === 'preprocessed' ? inferLayerKind(o.path) : o.kind;
+            return (
+              <button
+                key={o.path}
+                onClick={() => addFromPath(o.path, kind, o.label)}
+                className="w-full flex items-center gap-2 text-left text-xs px-2 py-1.5 rounded-lg border border-line-soft hover:border-accent hover:bg-accent-soft text-ink"
+                title={o.path}
+              >
+                <span className="flex-1 truncate">{o.label}</span>
+                <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded ${KIND_TONE[kind]}`}>
+                  {KIND_LABEL[kind]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
 
-      <div className="divide-y divide-line-soft">
+      <div className="p-2 space-y-2">
         {ordered.length === 0 && (
-          <p className="px-3 py-3 text-xs text-ink-muted">
-            No layers yet. Load a file on the Setup page, or add one here.
+          <p className="px-2 py-4 text-xs text-ink-muted text-center">
+            No layers yet. Load a file on the Setup page, or add one above.
           </p>
         )}
         {ordered.map((layer) => (
@@ -182,94 +276,6 @@ export function OverlayManager({ panel, sessionOutputs = [] }: Props) {
           />
         ))}
       </div>
-    </div>
-  );
-}
-
-function AddLayerMenu({
-  sessionOutputs,
-  backendConnected,
-  onAddPath,
-  onAddTemplate,
-  onAddDisk,
-  onClose,
-}: {
-  panel: PanelId;
-  sessionOutputs: Array<{ path: string; label: string; kind: LayerKind }>;
-  backendConnected: boolean;
-  onAddPath: (path: string, kind: LayerKind, label?: string) => void;
-  onAddTemplate: () => void;
-  onAddDisk: () => void;
-  onClose: () => void;
-}) {
-  const [kind, setKind] = useState<LayerKind>('statmap');
-
-  return (
-    <div className="px-3 py-2.5 border-b border-line bg-surface space-y-2.5">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-ink">Add a layer</span>
-        <button onClick={onClose} className="text-ink-muted hover:text-ink" title="Close">
-          <X size={13} />
-        </button>
-      </div>
-
-      <label className="block text-[11px] text-ink-muted">
-        Treat the new file as
-        <select
-          value={kind}
-          onChange={(e) => setKind(e.target.value as LayerKind)}
-          className="mt-1 w-full text-xs border border-line rounded px-1.5 py-1 bg-surface-2 text-ink"
-        >
-          {OVERLAY_KINDS.map((k) => (
-            <option key={k.id} value={k.id} title={k.hint}>
-              {k.label}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {sessionOutputs.length > 0 && (
-        <div>
-          <div className="text-[10px] uppercase tracking-wide text-ink-muted mb-1">
-            From this session
-          </div>
-          <div className="max-h-32 overflow-y-auto space-y-1">
-            {sessionOutputs.map((o) => (
-              <button
-                key={o.path}
-                onClick={() => onAddPath(o.path, o.kind || kind, o.label)}
-                className="w-full text-left text-xs px-2 py-1 rounded border border-line-soft hover:bg-surface-3 text-ink truncate"
-                title={o.path}
-              >
-                {o.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          onClick={onAddDisk}
-          disabled={!backendConnected}
-          className="flex items-center justify-center gap-1.5 text-xs px-2 py-1.5 rounded-lg border border-line bg-surface-2 hover:bg-surface-3 text-ink disabled:opacity-40"
-          title="Open a NIfTI from anywhere on disk (e.g. an FSL map)"
-        >
-          <FolderOpen size={12} /> From disk…
-        </button>
-        <button
-          onClick={onAddTemplate}
-          disabled={!backendConnected}
-          className="flex items-center justify-center gap-1.5 text-xs px-2 py-1.5 rounded-lg border border-line bg-surface-2 hover:bg-surface-3 text-ink disabled:opacity-40"
-          title="Add the bundled MNI152 2 mm anatomical template"
-        >
-          <MapIcon size={12} /> MNI152
-        </button>
-      </div>
-      <p className="text-[10px] text-ink-muted leading-snug">
-        Atlas parcellations are added from the <strong>Atlas</strong> panel, so the
-        segmentation threshold stays with them.
-      </p>
     </div>
   );
 }
@@ -295,50 +301,79 @@ function LayerRow({
   onDown: () => void;
   onRemove: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePersistentState(`viz.layer.${layer.id}.open`, false);
   const isLabelImage = Boolean(layer.labels?.length) || layer.colormap === 'roi_i256';
   const isBase = layer.kind === 'base';
+  const swatch = COLORMAP_SWATCH[isLabelImage ? 'roi_i256' : layer.colormap] ?? COLORMAP_SWATCH.gray;
 
   return (
-    <div className="px-2.5 py-2">
-      <div className="flex items-center gap-1.5">
+    <div
+      className={`rounded-lg border bg-surface px-2.5 py-2 transition-opacity ${
+        layer.visible ? 'border-line' : 'border-line-soft opacity-60'
+      }`}
+    >
+      <div className="flex items-center gap-2">
         <button
           onClick={onToggle}
-          className={layer.visible ? 'text-accent' : 'text-ink-muted'}
+          className={`p-1 rounded-md ${
+            layer.visible ? 'text-accent bg-accent-soft' : 'text-ink-muted bg-surface-3'
+          }`}
           title={layer.visible ? 'Hide this layer' : 'Show this layer'}
         >
-          {layer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
+          {layer.visible ? <Eye size={15} /> : <EyeOff size={15} />}
         </button>
-        <button
-          onClick={() => setOpen((v) => !v)}
-          className="flex-1 min-w-0 text-left"
-          title={layer.name}
+        <div className="flex-1 min-w-0" title={layer.name}>
+          <div className="text-sm text-ink truncate leading-tight">{layer.label}</div>
+          <div className="mt-1 h-1.5 rounded-full" style={{ background: swatch }} />
+        </div>
+        <span
+          className={`text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded ${KIND_TONE[layer.kind]}`}
         >
-          <div className="text-xs text-ink truncate">{layer.label}</div>
-        </button>
-        <span className="text-[9px] uppercase tracking-wide text-ink-muted px-1 py-0.5 border border-line-soft rounded">
           {KIND_LABEL[layer.kind]}
         </span>
+      </div>
+
+      <div className="flex items-center gap-2 mt-2">
+        <span className="text-[10px] text-ink-muted w-9 tabular-nums">
+          {Math.round(layer.opacity * 100)}%
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.05}
+          value={layer.opacity}
+          onChange={(e) => onOpacity(parseFloat(e.target.value))}
+          className="flex-1 accent-accent"
+          aria-label="Opacity"
+        />
+        <button
+          onClick={() => setOpen(!open)}
+          className={`p-0.5 ${open ? 'text-accent' : 'text-ink-muted hover:text-ink'}`}
+          title="Colormap and threshold"
+        >
+          <SlidersHorizontal size={13} />
+        </button>
         <button
           onClick={onUp}
           disabled={isBase || isTop}
-          className="text-ink-muted hover:text-ink disabled:opacity-25"
+          className="p-0.5 text-ink-muted hover:text-ink disabled:opacity-25"
           title="Move up (drawn later)"
         >
-          <ChevronUp size={13} />
+          <ChevronUp size={14} />
         </button>
         <button
           onClick={onDown}
           disabled={isBase || layer.order <= 1}
-          className="text-ink-muted hover:text-ink disabled:opacity-25"
+          className="p-0.5 text-ink-muted hover:text-ink disabled:opacity-25"
           title="Move down"
         >
-          <ChevronDown size={13} />
+          <ChevronDown size={14} />
         </button>
         <button
           onClick={onRemove}
           disabled={isBase}
-          className="text-ink-muted hover:text-signal-neg disabled:opacity-25"
+          className="p-0.5 text-ink-muted hover:text-signal-neg disabled:opacity-25"
           title={isBase ? 'The base volume is replaced, not removed' : 'Remove this layer'}
         >
           <Trash2 size={13} />
@@ -346,20 +381,7 @@ function LayerRow({
       </div>
 
       {open && (
-        <div className="mt-2 pl-5 space-y-2">
-          <label className="block text-[10px] text-ink-muted">
-            Opacity {Math.round(layer.opacity * 100)}%
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={layer.opacity}
-              onChange={(e) => onOpacity(parseFloat(e.target.value))}
-              className="w-full accent-accent"
-            />
-          </label>
-
+        <div className="mt-2 pt-2 border-t border-line-soft space-y-2">
           {!isLabelImage && (
             <label className="block text-[10px] text-ink-muted">
               Colormap
@@ -385,22 +407,18 @@ function LayerRow({
           )}
 
           {layer.threshold.max > 0 && (
-            <div className="flex items-center gap-2">
-              <label className="flex-1 text-[10px] text-ink-muted">
-                Show |value| ≥ {layer.threshold.min.toFixed(2)}
-                <input
-                  type="range"
-                  min={0}
-                  max={layer.threshold.max}
-                  step={layer.threshold.max / 100}
-                  value={layer.threshold.min}
-                  onChange={(e) =>
-                    onThreshold(parseFloat(e.target.value), layer.threshold.max)
-                  }
-                  className="w-full accent-accent"
-                />
-              </label>
-            </div>
+            <label className="block text-[10px] text-ink-muted">
+              Show |value| ≥ {layer.threshold.min.toFixed(2)}
+              <input
+                type="range"
+                min={0}
+                max={layer.threshold.max}
+                step={layer.threshold.max / 100}
+                value={layer.threshold.min}
+                onChange={(e) => onThreshold(parseFloat(e.target.value), layer.threshold.max)}
+                className="w-full accent-accent"
+              />
+            </label>
           )}
           <p className="text-[10px] text-ink-muted/80 break-all">{layer.name}</p>
         </div>

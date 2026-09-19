@@ -133,15 +133,89 @@ def ensure_samples() -> None:
         _build_rest_4d()
 
 
+REAL_DIR = SAMPLES_DIR / "real"
+# A copy of templates/mni152_2mm.nii.gz, kept under the served samples root.
+MNI152_BRAIN = REAL_DIR / "mni152_brain_2mm.nii.gz"
+
+#: The four datasets a student meets on the Setup page. Real scans from
+#: OpenNeuro ds000003 (PDDL 1.0, rebuilt by build_real_samples.py) plus the
+#: bundled skull-stripped MNI152 template. Order = order on screen.
+FEATURED_SAMPLES = [
+    {
+        "id": "mni152_brain",
+        "name": "MNI152 brain template (cleaned)",
+        "modality": "structural",
+        "path": MNI152_BRAIN,
+        "stage": "clean",
+        "use_for": "overlay",
+        "description": (
+            "The standard MNI152 2 mm T1 template, already skull-stripped. Add it "
+            "as an overlay to see where your scan sits in standard space."
+        ),
+    },
+    {
+        "id": "raw_t1",
+        "name": "Raw structural T1 (with skull)",
+        "modality": "structural",
+        "path": REAL_DIR / "raw_T1w.nii.gz",
+        "stage": "raw",
+        "use_for": "preprocessing",
+        "description": (
+            "A real, unprocessed T1 anatomical scan (OpenNeuro ds000003, sub-01): "
+            "skull, neck and coil shading still in. Practise brain extraction, "
+            "bias-field correction and normalisation on it."
+        ),
+    },
+    {
+        "id": "raw_bold",
+        "name": "Raw fMRI run (4D, not cleaned)",
+        "modality": "fmri_4d",
+        "path": REAL_DIR / "raw_bold.nii.gz",
+        "stage": "raw",
+        "use_for": "preprocessing",
+        "description": (
+            "The same subject's raw BOLD run in scanner space (120 volumes, TR 2 s): "
+            "head motion, drifts and noise untouched. Practise motion correction, "
+            "slice timing and denoising."
+        ),
+    },
+    {
+        "id": "clean_bold",
+        "name": "Cleaned fMRI run (4D, MNI space)",
+        "modality": "fmri_4d",
+        "path": REAL_DIR / "clean_bold_mni.nii.gz",
+        "stage": "clean",
+        "use_for": "visualization",
+        "description": (
+            "The same run after fMRIPrep, resampled to 4 mm MNI space and denoised "
+            "(motion + WM/CSF regression, detrend, 0.008 Hz high-pass). Ready for "
+            "atlases, seed maps and connectivity."
+        ),
+    },
+]
+
+
 def list_samples() -> list[dict]:
-    """Return metadata for the bundled samples (id/name/modality/path/desc)."""
+    """Return metadata for the bundled samples (id/name/modality/path/desc).
+
+    ``featured`` samples are the real datasets shown on the Setup page; the two
+    tiny synthetic ones stay listed for the test-suite and quick smoke checks.
+    """
     ensure_samples()
-    return [
+    featured = [
+        {**s, "path": str(s["path"]), "featured": True}
+        for s in FEATURED_SAMPLES
+        if Path(s["path"]).exists()
+    ]
+    return featured + [
         {
             "id": "sample_t1",
             "name": "Example structural T1 (MNI152-derived)",
             "modality": "structural",
             "path": str(SAMPLE_T1),
+            "featured": False,
+            "stage": "synthetic",
+            "use_for": "testing",
             "description": (
                 "A small downsampled structural T1 anatomical image derived "
                 "from the standard MNI152 template. Use for viewing and "
@@ -153,6 +227,9 @@ def list_samples() -> list[dict]:
             "name": "Example resting-state fMRI (4D)",
             "modality": "fmri_rest",
             "path": str(SAMPLE_REST),
+            "featured": False,
+            "stage": "synthetic",
+            "use_for": "testing",
             "description": (
                 f"A short ({REST_TIMEPOINTS}-timepoint) 4D resting-state fMRI "
                 "on the real AAL 2mm MNI grid with structured network signals. "

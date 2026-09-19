@@ -4,18 +4,16 @@ import {
   ArrowLeft,
   ArrowRight,
   Brain,
-  ChevronDown,
-  ChevronRight,
+  Box,
   Columns2,
   Link2,
+  Loader2,
   Maximize2,
   Minimize2,
   Settings,
   Square,
 } from 'lucide-react';
 import type { Niivue } from '@niivue/niivue';
-import { PageLayout } from '../layout/PageLayout';
-import { BrainSurfaceViewer } from './BrainSurfaceViewer';
 import { ViewerControls } from './ViewerControls';
 import { ViewerPanel } from './ViewerPanel';
 import type { PanelCrosshair } from './ViewerPanel';
@@ -24,15 +22,16 @@ import { AtlasPanel } from './AtlasPanel';
 import { RoiPanel } from './RoiPanel';
 import { AtlasConnectivityPanel } from './AtlasConnectivityPanel';
 import { FunctionalConnectivityPanel } from './FunctionalConnectivityPanel';
+import { ErrorBoundary } from '../common/ErrorBoundary';
 import { useAppStore } from '../../stores/appStore';
+import { usePersistentState } from '../../stores/uiStateStore';
 import {
   defaultsForKind,
   layerNameFor,
   useOverlayStore,
 } from '../../stores/overlayStore';
 import type { LayerKind, PanelId } from '../../stores/overlayStore';
-import { api } from '../../services/api';
-import type { BrainRegion } from '../../types';
+import { ensureVolume } from '../../services/sessionRestore';
 
 const EMPTY_CROSSHAIR: PanelCrosshair = { x: 0, y: 0, z: 0, values: {} };
 
@@ -43,7 +42,8 @@ const basenameOf = (path: string) => path.split(/[\\/]/).pop() || path;
  *
  * Layout and cross-panel wiring only. Each panel owns its own NiiVue canvas
  * and its own layer stack (`overlayStore`); the atlas, ROI and connectivity
- * panels act on whichever panel is selected in the sidebar.
+ * panels act on whichever panel is selected in the sidebar. No page header:
+ * every pixel of height goes to the brain.
  */
 export function VisualizationPage() {
   const {
@@ -56,6 +56,7 @@ export function VisualizationPage() {
     setCurrentPage,
     backendStatus,
     preprocessingResults,
+    addNotification,
   } = useAppStore();
 
   const panelCount = useOverlayStore((s) => s.panelCount);
@@ -69,11 +70,11 @@ export function VisualizationPage() {
   const layersB = useOverlayStore((s) => s.panels.B);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showControls, setShowControls] = useState(true);
-  const [activePanel, setActivePanel] = useState<PanelId>('A');
-  const [selectedRegion, setSelectedRegion] = useState<BrainRegion | null>(null);
-  const [showConnectivity, setShowConnectivity] = useState(false);
-  const [boldMap, setBoldMap] = useState<Record<number, number> | undefined>(undefined);
+  const [showControls, setShowControls] = usePersistentState('viz.showControls', true);
+  const [activePanel, setActivePanel] = usePersistentState<PanelId>('viz.activePanel', 'A');
+  const [showConnectivity, setShowConnectivity] = usePersistentState('viz.showConnectivity', false);
+  const [fileIdB, setFileIdB] = usePersistentState<string | null>('viz.fileIdB', null);
+  const [openingFile, setOpeningFile] = useState<string | null>(null);
 
   const [crosshairA, setCrosshairA] = useState<PanelCrosshair>(EMPTY_CROSSHAIR);
   const [crosshairB, setCrosshairB] = useState<PanelCrosshair>(EMPTY_CROSSHAIR);
@@ -81,30 +82,56 @@ export function VisualizationPage() {
     { x: number; y: number; z: number; n: number } | null
   >(null);
 
-
   const nvA = useRef<Niivue | null>(null);
   const nvB = useRef<Niivue | null>(null);
 
-  const loadedFiles = useMemo(
-    () => dataset?.files.filter((f) => f.loaded && f.volume) || [],
+  /** Every file a panel can open: loaded scans plus anything the backend
+   *  holds (preprocessing outputs, restored uploads) — parsed on demand. */
+  const sessionFiles = useMemo(
+    () => dataset?.files.filter((f) => (f.loaded && f.volume) || f.serverPath) || [],
     [dataset],
   );
+  const restoring =
+    !activeVolume &&
+    backendStatus.connected &&
+    (dataset?.files ?? []).some(
+      (f) =>
+        f.serverPath &&
+        !f.loaded &&
+        !f.restoreFailed &&
+        (f.id === activeFileId || f.origin !== 'preprocessed'),
+    );
 
-  const [fileIdB, setFileIdB] = useState<string | null>(null);
-  const fileA = loadedFiles.find((f) => f.id === activeFileId) || null;
-  const fileB = loadedFiles.find((f) => f.id === fileIdB) || null;
+  const fileA = sessionFiles.find((f) => f.id === activeFileId) || null;
+  const fileB = sessionFiles.find((f) => f.id === fileIdB) || null;
 
   useBaseLayerSync('A', fileA);
   useBaseLayerSync('B', panelCount === 2 ? fileB : null);
 
   // Auto-select the first loaded file if nothing is active yet.
   useEffect(() => {
-    if (!activeVolume && loadedFiles.length > 0 && loadedFiles[0].volume) {
-      setActiveVolume(loadedFiles[0].volume, loadedFiles[0].id);
-    }
-  }, [activeVolume, loadedFiles, setActiveVolume]);
+    if (activeVolume) return;
+    const first = sessionFiles.find((f) => f.loaded && f.volume && f.volume.data.length > 0);
+    if (first?.volume) setActiveVolume(first.volume, first.id);
+  }, [activeVolume, sessionFiles, setActiveVolume]);
 
-  // Centre both crosshairs when the file changes.
+  // Panel B needs its parsed volume for the BOLD chart.
+  useEffect(() => {
+    if (fileIdB && fileB && !fileB.loaded) void ensureVolume(fileIdB);
+  }, [fileIdB, fileB]);
+
+  const openInPanelA = useCallback(
+    async (id: string) => {
+      setOpeningFile(id);
+      const volume = await ensureVolume(id);
+      setOpeningFile(null);
+      if (volume) setActiveVolume(volume, id);
+      else addNotification('error', 'That file could not be opened — is the backend running?');
+    },
+    [setActiveVolume, addNotification],
+  );
+
+  // Centre the crosshair when the file changes.
   useEffect(() => {
     if (!activeVolume) return;
     const [sx, sy, sz] = activeVolume.shape;
@@ -118,6 +145,7 @@ export function VisualizationPage() {
     updateViewerState({
       sliceIndex: { axial: centre.z, sagittal: centre.x, coronal: centre.y },
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVolume]);
 
   // Panel B follows panel A's crosshair in world space when linked. Voxel
@@ -157,9 +185,7 @@ export function VisualizationPage() {
     [layersA, layersB],
   );
 
-  /** The atlas a panel is showing, read straight off its layer stack. Derived
-   *  rather than mirrored into state, so removing the layer in the Layers
-   *  panel cannot leave the ROI and matrix panels pointing at a ghost. */
+  /** The atlas a panel is showing, read straight off its layer stack. */
   const atlasOf = (layers: typeof layersA) => {
     const l = layers.find((x) => x.kind === 'atlas' && x.source.type === 'atlas');
     return l && l.source.type === 'atlas'
@@ -172,11 +198,7 @@ export function VisualizationPage() {
   const parcelA = parcelAt('A', crosshairA);
   const parcelB = parcelAt('B', crosshairB);
 
-  /** Everything this session has produced that a viewer can open: the loaded
-   *  scans, every preprocessing output, and the sidecars those steps wrote
-   *  (brain masks, tissue segmentations). Non-NIfTI sidecars — motion
-   *  parameters, confound tables — are left out because the viewer cannot
-   *  draw them, and offering them would be a dead menu entry. */
+  /** Everything this session has produced that a viewer can open as a layer. */
   const sessionOutputs = useMemo(() => {
     const out: Array<{ path: string; label: string; kind: LayerKind }> = [];
     const seen = new Set<string>();
@@ -185,7 +207,7 @@ export function VisualizationPage() {
       seen.add(path);
       out.push({ path, label, kind });
     };
-    for (const f of loadedFiles) {
+    for (const f of sessionFiles) {
       if (f.serverPath) push(f.serverPath, f.name, 'preprocessed');
     }
     for (const r of preprocessingResults || []) {
@@ -202,7 +224,7 @@ export function VisualizationPage() {
       }
     }
     return out;
-  }, [preprocessingResults, loadedFiles]);
+  }, [preprocessingResults, sessionFiles]);
 
   /** Show a statistical map produced by the connectivity panel as a layer. */
   const showStatOverlay = useCallback(
@@ -221,7 +243,7 @@ export function VisualizationPage() {
       addLayer('A', {
         kind: 'statmap',
         name,
-        label: serverPath.split(/[\\/]/).pop() || 'stat map',
+        label: basenameOf(serverPath) || 'stat map',
         source,
         visible: true,
         ...defaults,
@@ -260,83 +282,22 @@ export function VisualizationPage() {
     [activeVolume, updateViewerState],
   );
 
-  const handleRegionClick = (
-    region: BrainRegion | { id: number; name: string; description: string; hemisphere: string },
-  ) => {
-    setSelectedRegion({
-      id: region.id ?? 0,
-      name: region.name ?? 'Unknown',
-      abbreviation:
-        'abbreviation' in region && region.abbreviation
-          ? region.abbreviation
-          : region.name?.split(' ').map((w) => w[0]).join('') || '?',
-      coordinates:
-        'coordinates' in region && region.coordinates ? region.coordinates : [0, 0, 0],
-      hemisphere: (['left', 'right', 'bilateral'].includes(region.hemisphere)
-        ? region.hemisphere
-        : region.hemisphere === 'L/R'
-          ? 'bilateral'
-          : region.hemisphere?.includes('L')
-            ? 'left'
-            : region.hemisphere?.includes('R')
-              ? 'right'
-              : 'bilateral') as BrainRegion['hemisphere'],
-      description: region.description ?? '',
-    });
-  };
-
-  // Keyboard shortcuts (unchanged behaviour, minus the retired atlas toggle).
+  // Keyboard shortcuts.
   useEffect(() => {
     if (!activeVolume) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      )
         return;
-      const [, sy, sz] = activeVolume.shape;
       switch (e.key) {
-        case 'ArrowUp':
-          e.preventDefault();
-          updateViewerState({
-            sliceIndex: {
-              ...viewerState.sliceIndex,
-              axial: Math.min(sz - 1, viewerState.sliceIndex.axial + 1),
-            },
-          });
-          break;
-        case 'ArrowDown':
-          e.preventDefault();
-          updateViewerState({
-            sliceIndex: {
-              ...viewerState.sliceIndex,
-              axial: Math.max(0, viewerState.sliceIndex.axial - 1),
-            },
-          });
-          break;
-        case 'ArrowLeft':
-          e.preventDefault();
-          updateViewerState({
-            sliceIndex: {
-              ...viewerState.sliceIndex,
-              coronal: Math.max(0, viewerState.sliceIndex.coronal - 1),
-            },
-          });
-          break;
-        case 'ArrowRight':
-          e.preventDefault();
-          updateViewerState({
-            sliceIndex: {
-              ...viewerState.sliceIndex,
-              coronal: Math.min(sy - 1, viewerState.sliceIndex.coronal + 1),
-            },
-          });
-          break;
         case '1':
           updateViewerState({ mode: '2d' });
           break;
         case '2':
-          updateViewerState({ mode: '3d' });
-          break;
-        case '3':
-          updateViewerState({ mode: 'split' });
+          updateViewerState({ mode: '2d3d' });
           break;
         case 'c':
         case 'C':
@@ -354,362 +315,298 @@ export function VisualizationPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeVolume, viewerState, updateViewerState, panelCount, setPanelCount]);
 
-  // BOLD activation map for the surface view — unchanged, still AAL-driven.
-  const loadBoldActivation = useCallback(async () => {
-    if (!backendStatus.connected || !fileA?.serverPath) return;
-    try {
-      const result = await api.extractBOLD({
-        file_path: fileA.serverPath,
-        atlas_id: 'aal',
-      });
-      const roiNames = SURFACE_ROI_NAMES;
-      const map: Record<number, number> = {};
-      roiNames.forEach((nodeName, roiIdx) => {
-        const match = result.regions.find((r) => {
-          const a = r.name.toLowerCase().replace(/\s+/g, '');
-          const b = nodeName.toLowerCase().replace(/\s+/g, '');
-          return a === b || a.startsWith(b) || b.startsWith(a);
-        });
-        if (match) map[roiIdx] = match.normalized;
-      });
-      if (Object.keys(map).length > 0) setBoldMap(map);
-    } catch (err) {
-      console.error('BOLD extraction failed:', err);
-    }
-  }, [backendStatus.connected, fileA]);
-
   if (!activeVolume) {
     return (
-      <PageLayout
-        title="Brain Visualization"
-        subtitle="View your brain data in 2D slices or interactive 3D"
-      >
-        <div className="max-w-2xl mx-auto text-center py-20">
-          <Brain size={64} className="mx-auto text-ink-muted mb-6" />
-          <h3 className="text-xl font-medium text-ink mb-2">No Data Loaded</h3>
-          <p className="text-ink-muted mb-6">
-            Upload and load a NIfTI file first to start exploring brain data.
-          </p>
-          <button
-            onClick={() => setCurrentPage('upload')}
-            className="inline-flex items-center gap-2 px-6 py-3 bg-accent text-white rounded-lg hover:bg-accent transition-colors"
-          >
-            <ArrowLeft size={18} />
-            Go to Upload
-          </button>
+      <div className="flex-1 flex items-center justify-center bg-surface">
+        <div className="max-w-md text-center px-6">
+          {restoring ? (
+            <>
+              <Loader2 size={40} className="mx-auto text-accent mb-4 animate-spin" />
+              <h3 className="text-lg font-medium text-ink mb-1">Restoring your session…</h3>
+              <p className="text-sm text-ink-muted">
+                Re-opening the scans you had loaded from the backend.
+              </p>
+            </>
+          ) : (
+            <>
+              <Brain size={56} className="mx-auto text-ink-muted mb-5" />
+              <h3 className="text-xl font-medium text-ink mb-2">No data loaded</h3>
+              <p className="text-ink-muted mb-6">
+                Load a scan or a bundled dataset on the Setup page to start exploring.
+              </p>
+              <button
+                onClick={() => setCurrentPage('upload')}
+                className="inline-flex items-center gap-2 px-6 py-3 bg-accent text-white rounded-lg hover:bg-accent transition-colors"
+              >
+                <ArrowLeft size={18} />
+                Go to Setup
+              </button>
+            </>
+          )}
         </div>
-      </PageLayout>
+      </div>
     );
   }
 
   const containerClass = isFullscreen
     ? 'fixed inset-0 z-50 flex flex-col bg-surface'
-    : 'flex flex-col h-[calc(100vh-12rem)]';
+    : 'flex-1 flex flex-col min-h-0 bg-surface';
 
   const panelCrosshair = activePanel === 'A' ? crosshairA : crosshairB;
   const panelAtlas = activePanel === 'A' ? atlasA : atlasB;
   const panelFile = activePanel === 'A' ? fileA : fileB;
   const is4D = (activeVolume.timepoints ?? 1) > 1;
-  const viewerMode = viewerState.mode === '3d' ? '3d' : '2d';
+  const viewerMode = viewerState.mode === '2d3d' ? '2d3d' : '2d';
+  const canConnect = is4D && Boolean(fileA?.serverPath);
+  const connectivityOpen = showConnectivity && canConnect;
+
+  const modeButton = (mode: '2d' | '2d3d', label: string, hint: string, icon?: React.ReactNode) => (
+    <button
+      onClick={() => updateViewerState({ mode })}
+      title={hint}
+      className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium ${
+        viewerMode === mode ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted hover:bg-surface-3'
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
 
   return (
-    <PageLayout
-      title="Brain Visualization"
-      subtitle={isFullscreen ? undefined : 'Explore your brain data interactively'}
-    >
-      <div className={containerClass}>
-        {/* Toolbar */}
-        <div className="flex items-center justify-between gap-3 px-4 py-2 bg-surface-2 border-b border-line flex-shrink-0">
-          <div className="flex items-center gap-4 text-sm text-ink-muted min-w-0">
-            <span className="hidden sm:inline">
-              <strong>Dims:</strong> {activeVolume.shape.join(' × ')}
-              {is4D && ` × ${activeVolume.timepoints}t`}
-            </span>
-            <span className="hidden md:inline">
-              <strong>Voxel:</strong>{' '}
-              {activeVolume.header.pixDims.slice(1, 4).map((d) => d.toFixed(1)).join(' × ')} mm
-            </span>
+    <div className={containerClass}>
+      {/* Toolbar */}
+      <div className="flex items-center justify-between gap-3 px-4 py-2 bg-surface-2 border-b border-line flex-shrink-0">
+        <div className="flex items-center gap-4 text-xs text-ink-muted min-w-0">
+          <span className="font-medium text-ink truncate max-w-[260px]" title={fileA?.name}>
+            {fileA?.name}
+          </span>
+          <span className="hidden md:inline">
+            {activeVolume.shape.join(' × ')}
+            {is4D && ` × ${activeVolume.timepoints}t`}
+          </span>
+          <span className="hidden lg:inline">
+            {activeVolume.header.pixDims.slice(1, 4).map((d) => d.toFixed(1)).join(' × ')} mm
+          </span>
+          {openingFile && <Loader2 size={13} className="animate-spin text-accent" />}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {/* 2D, or 2D plus a 3D render (CLAUDE.md §4.3) */}
+          <div className="flex items-center rounded-lg border border-line overflow-hidden">
+            {modeButton('2d', '2D', 'Orthogonal slices only (key 1)')}
+            {modeButton('2d3d', '2D + 3D', 'Slices plus a 3D render of the same layers (key 2)', <Box size={12} />)}
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* One panel or two (CLAUDE.md §4.3) */}
-            <div className="flex items-center rounded-lg border border-line overflow-hidden">
-              <button
-                onClick={() => setPanelCount(1)}
-                className={`px-2 py-1.5 ${
-                  panelCount === 1 ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted'
-                }`}
-                title="One panel"
-              >
-                <Square size={14} />
-              </button>
-              <button
-                onClick={() => setPanelCount(2)}
-                className={`px-2 py-1.5 ${
-                  panelCount === 2 ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted'
-                }`}
-                title="Two panels, side by side — compare two files or two subjects"
-              >
-                <Columns2 size={14} />
-              </button>
-            </div>
-
-            {panelCount === 2 && (
-              <button
-                onClick={() => setLinkCrosshairs(!linkCrosshairs)}
-                className={`p-1.5 border rounded-lg transition-colors ${
-                  linkCrosshairs
-                    ? 'text-accent bg-accent-soft border-accent'
-                    : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
-                }`}
-                title="Link the crosshairs — panel B follows panel A in MNI millimetres"
-              >
-                <Link2 size={14} />
-              </button>
-            )}
-
-            {viewerState.mode === 'split' && backendStatus.connected && fileA?.serverPath && (
-              <button
-                onClick={() => (boldMap ? setBoldMap(undefined) : loadBoldActivation())}
-                className={`px-2 py-1 text-xs border rounded-lg transition-colors ${
-                  boldMap
-                    ? 'text-signal-warn bg-signal-warn-soft border-signal-warn'
-                    : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
-                }`}
-                title={boldMap ? 'Hide the BOLD map on the surface' : 'Map BOLD onto the surface'}
-              >
-                {boldMap ? 'BOLD On' : 'BOLD Map'}
-              </button>
-            )}
-
+          {/* One panel or two */}
+          <div className="flex items-center rounded-lg border border-line overflow-hidden">
             <button
-              onClick={() => setShowControls(!showControls)}
+              onClick={() => setPanelCount(1)}
+              className={`px-2 py-1.5 ${
+                panelCount === 1 ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted'
+              }`}
+              title="One panel"
+            >
+              <Square size={14} />
+            </button>
+            <button
+              onClick={() => setPanelCount(2)}
+              className={`px-2 py-1.5 ${
+                panelCount === 2 ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted'
+              }`}
+              title="Two panels, side by side — compare two files or two subjects"
+            >
+              <Columns2 size={14} />
+            </button>
+          </div>
+
+          {panelCount === 2 && (
+            <button
+              onClick={() => setLinkCrosshairs(!linkCrosshairs)}
               className={`p-1.5 border rounded-lg transition-colors ${
-                showControls
+                linkCrosshairs
                   ? 'text-accent bg-accent-soft border-accent'
                   : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
               }`}
-              title="Toggle the side panel"
+              title="Link the crosshairs — panel B follows panel A in MNI millimetres"
             >
-              <Settings size={16} />
+              <Link2 size={14} />
             </button>
+          )}
 
+          <button
+            onClick={() => setShowConnectivity(!showConnectivity)}
+            disabled={!canConnect}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border rounded-lg transition-colors disabled:opacity-40 ${
+              connectivityOpen
+                ? 'text-accent bg-accent-soft border-accent'
+                : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
+            }`}
+            title={
+              canConnect
+                ? 'Seed maps and voxel-to-voxel correlation'
+                : 'Functional connectivity needs a 4D fMRI file open in panel A'
+            }
+          >
+            <Activity size={13} /> Connectivity
+          </button>
+
+          <button
+            onClick={() => setShowControls(!showControls)}
+            className={`p-1.5 border rounded-lg transition-colors ${
+              showControls
+                ? 'text-accent bg-accent-soft border-accent'
+                : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
+            }`}
+            title="Toggle the side panel"
+          >
+            <Settings size={16} />
+          </button>
+
+          <button
+            onClick={() => setIsFullscreen(!isFullscreen)}
+            className="p-1.5 text-ink-muted bg-surface-2 border border-line rounded-lg hover:bg-surface-3 transition-colors"
+            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          >
+            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+
+          {!isFullscreen && (
             <button
-              onClick={() => setIsFullscreen(!isFullscreen)}
-              className="p-1.5 text-ink-muted bg-surface-2 border border-line rounded-lg hover:bg-surface-3 transition-colors"
-              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              onClick={() => setCurrentPage('notebook')}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-accent text-white rounded-lg hover:bg-accent"
             >
-              {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              Notebook <ArrowRight size={13} />
             </button>
-
-            {!isFullscreen && (
-              <button
-                onClick={() => setCurrentPage('notebook')}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-accent text-white rounded-lg hover:bg-accent"
-              >
-                Notebook <ArrowRight size={14} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Viewer + sidebar */}
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 p-3 gap-3 overflow-y-auto">
-            {viewerState.mode === 'split' ? (
-              <div className="flex-1 grid grid-cols-2 gap-3 min-h-[420px]">
-                <ViewerPanel
-                  panel="A"
-                  file={fileA}
-                  volume={activeVolume}
-                  files={loadedFiles}
-                  onSelectFile={(id) => {
-                    const f = loadedFiles.find((x) => x.id === id);
-                    if (f?.volume) setActiveVolume(f.volume, f.id);
-                  }}
-                  mode="2d"
-                  sliceAxis={viewerState.sliceView ?? 'all'}
-                  showCrosshair={viewerState.showCrosshair}
-                  crosshair={crosshairA}
-                  onCrosshair={handleCrosshairA}
-                  gotoVoxel={gotoVoxel}
-                  regionLabel={parcelA?.name ?? null}
-                  onReady={(nv) => (nvA.current = nv)}
-                />
-                <div className="relative rounded-lg border border-line overflow-hidden min-h-0">
-                  <BrainSurfaceViewer onRegionClick={handleRegionClick} boldMap={boldMap} />
-                </div>
-              </div>
-            ) : (
-              <div
-                className={`flex-1 grid gap-3 min-h-[420px] ${
-                  panelCount === 2 ? 'grid-cols-2' : 'grid-cols-1'
-                }`}
-              >
-                <ViewerPanel
-                  panel="A"
-                  file={fileA}
-                  volume={activeVolume}
-                  files={loadedFiles}
-                  onSelectFile={(id) => {
-                    const f = loadedFiles.find((x) => x.id === id);
-                    if (f?.volume) setActiveVolume(f.volume, f.id);
-                  }}
-                  mode={viewerMode}
-                  sliceAxis={viewerState.sliceView ?? 'all'}
-                  showCrosshair={viewerState.showCrosshair}
-                  crosshair={crosshairA}
-                  onCrosshair={handleCrosshairA}
-                  gotoVoxel={gotoVoxel}
-                  regionLabel={parcelA?.name ?? null}
-                  onReady={(nv) => (nvA.current = nv)}
-                  compact={panelCount === 1 && loadedFiles.length <= 1}
-                />
-                {panelCount === 2 && (
-                  <ViewerPanel
-                    panel="B"
-                    file={fileB}
-                    volume={fileB?.volume ?? null}
-                    files={loadedFiles}
-                    onSelectFile={setFileIdB}
-                    mode={viewerMode}
-                    sliceAxis={viewerState.sliceView ?? 'all'}
-                    showCrosshair={viewerState.showCrosshair}
-                    crosshair={crosshairB}
-                    onCrosshair={setCrosshairB}
-                    regionLabel={parcelB?.name ?? null}
-                    onReady={(nv) => (nvB.current = nv)}
-                  />
-                )}
-              </div>
-            )}
-
-            {/* Voxel-level functional connectivity (4D only) */}
-            {is4D && fileA?.serverPath && (
-              <div className="flex-shrink-0 space-y-2">
-                <button
-                  onClick={() => setShowConnectivity((v) => !v)}
-                  className="w-full flex items-center gap-2 px-3 py-2 bg-surface-2 border border-line rounded-lg text-sm font-medium text-ink hover:bg-surface-3 transition-colors"
-                >
-                  <Activity size={15} className="text-accent" />
-                  Functional Connectivity — seed &amp; voxel-to-voxel
-                  {showConnectivity ? (
-                    <ChevronDown size={15} className="ml-auto text-ink-muted" />
-                  ) : (
-                    <ChevronRight size={15} className="ml-auto text-ink-muted" />
-                  )}
-                </button>
-                {showConnectivity && (
-                  <FunctionalConnectivityPanel
-                    filePath={fileA.serverPath}
-                    crosshair={{ x: crosshairA.x, y: crosshairA.y, z: crosshairA.z }}
-                    volume={activeVolume}
-                    onShowOverlay={showStatOverlay}
-                    onThreshold={setStatThreshold}
-                    onClearOverlay={clearStatOverlay}
-                    onSetCrosshair={setCrosshairAt}
-                  />
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Side panel */}
-          {showControls && (
-            <div className="w-72 flex-shrink-0 overflow-y-auto border-l border-line bg-surface-2 p-3 space-y-3">
-              {panelCount === 2 && (
-                <div className="flex items-center rounded-lg border border-line overflow-hidden text-xs">
-                  {(['A', 'B'] as PanelId[]).map((p) => (
-                    <button
-                      key={p}
-                      onClick={() => setActivePanel(p)}
-                      className={`flex-1 px-2 py-1.5 ${
-                        activePanel === p ? 'bg-accent text-white' : 'bg-surface text-ink-muted'
-                      }`}
-                      title={`Edit the layers of panel ${p}`}
-                    >
-                      Panel {p}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <OverlayManager panel={activePanel} sessionOutputs={sessionOutputs} />
-
-              <AtlasPanel
-                panel={activePanel}
-                crosshairRegion={
-                  panelAtlas.id && (activePanel === 'A' ? parcelA : parcelB)
-                    ? {
-                        atlasId: panelAtlas.id,
-                        value: (activePanel === 'A' ? parcelA : parcelB)!.value,
-                        name: (activePanel === 'A' ? parcelA : parcelB)!.name,
-                      }
-                    : null
-                }
-              />
-
-              {panelFile?.serverPath && (
-                <RoiPanel
-                  panel={activePanel}
-                  filePath={panelFile.serverPath}
-                  crosshair={{
-                    x: panelCrosshair.x,
-                    y: panelCrosshair.y,
-                    z: panelCrosshair.z,
-                  }}
-                  atlasId={panelAtlas.id}
-                  crosshairParcel={activePanel === 'A' ? parcelA : parcelB}
-                />
-              )}
-
-              {panelFile?.serverPath && (
-                <AtlasConnectivityPanel
-                  filePath={panelFile.serverPath}
-                  atlasId={panelAtlas.id}
-                  atlasThreshold={panelAtlas.threshold}
-                />
-              )}
-
-              <ViewerControls />
-
-              {selectedRegion && (
-                <div className="border border-line rounded-lg p-3">
-                  <h3 className="font-semibold text-ink text-sm mb-2">Region Details</h3>
-                  <div className="space-y-1 text-xs">
-                    <p>
-                      <strong>Name:</strong> {selectedRegion.name}
-                    </p>
-                    <p>
-                      <strong>Hemisphere:</strong> {selectedRegion.hemisphere}
-                    </p>
-                    <p>
-                      <strong>MNI:</strong> ({selectedRegion.coordinates.join(', ')})
-                    </p>
-                    <p className="text-ink-muted">{selectedRegion.description}</p>
-                  </div>
-                </div>
-              )}
-            </div>
           )}
         </div>
       </div>
-    </PageLayout>
+
+      {/* Viewer + sidebar */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col min-h-0 min-w-0 p-3 gap-3 overflow-y-auto">
+          {/* The viewer keeps a fixed height while the connectivity tools are
+              open, so the tools scroll below it instead of squeezing the brain
+              and its BOLD chart out of view. */}
+          <div
+            className={`grid gap-3 ${panelCount === 2 ? 'grid-cols-2' : 'grid-cols-1'} ${
+              connectivityOpen ? 'flex-shrink-0 h-[68vh] min-h-[460px]' : 'flex-1 min-h-[460px]'
+            }`}
+          >
+            <ViewerPanel
+              panel="A"
+              file={fileA}
+              volume={activeVolume}
+              files={sessionFiles}
+              onSelectFile={(id) => void openInPanelA(id)}
+              mode={viewerMode}
+              sliceAxis={viewerState.sliceView ?? 'all'}
+              showCrosshair={viewerState.showCrosshair}
+              crosshair={crosshairA}
+              onCrosshair={handleCrosshairA}
+              gotoVoxel={gotoVoxel}
+              regionLabel={parcelA?.name ?? null}
+              onReady={(nv) => (nvA.current = nv)}
+              compact={panelCount === 1 && sessionFiles.length <= 1}
+            />
+            {panelCount === 2 && (
+              <ViewerPanel
+                panel="B"
+                file={fileB}
+                volume={fileB?.volume && fileB.loaded ? fileB.volume : null}
+                files={sessionFiles}
+                onSelectFile={setFileIdB}
+                mode={viewerMode}
+                sliceAxis={viewerState.sliceView ?? 'all'}
+                showCrosshair={viewerState.showCrosshair}
+                crosshair={crosshairB}
+                onCrosshair={setCrosshairB}
+                regionLabel={parcelB?.name ?? null}
+                onReady={(nv) => (nvB.current = nv)}
+              />
+            )}
+          </div>
+
+          {/* Voxel-level functional connectivity (4D only) */}
+          {connectivityOpen && fileA?.serverPath && (
+            <div className="flex-shrink-0">
+              <ErrorBoundary>
+                <FunctionalConnectivityPanel
+                  filePath={fileA.serverPath}
+                  crosshair={{ x: crosshairA.x, y: crosshairA.y, z: crosshairA.z }}
+                  volume={activeVolume}
+                  onShowOverlay={showStatOverlay}
+                  onThreshold={setStatThreshold}
+                  onClearOverlay={clearStatOverlay}
+                  onSetCrosshair={setCrosshairAt}
+                  onClose={() => setShowConnectivity(false)}
+                />
+              </ErrorBoundary>
+            </div>
+          )}
+        </div>
+
+        {/* Side panel */}
+        {showControls && (
+          <div className="w-80 flex-shrink-0 overflow-y-auto border-l border-line bg-surface-2 p-3 space-y-3">
+            {panelCount === 2 && (
+              <div className="flex items-center rounded-lg border border-line overflow-hidden text-xs">
+                {(['A', 'B'] as PanelId[]).map((p) => (
+                  <button
+                    key={p}
+                    onClick={() => setActivePanel(p)}
+                    className={`flex-1 px-2 py-1.5 ${
+                      activePanel === p ? 'bg-accent text-white' : 'bg-surface text-ink-muted'
+                    }`}
+                    title={`Edit the layers of panel ${p}`}
+                  >
+                    Panel {p}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <OverlayManager panel={activePanel} sessionOutputs={sessionOutputs} />
+
+            <AtlasPanel
+              panel={activePanel}
+              crosshairRegion={
+                panelAtlas.id && (activePanel === 'A' ? parcelA : parcelB)
+                  ? {
+                      atlasId: panelAtlas.id,
+                      value: (activePanel === 'A' ? parcelA : parcelB)!.value,
+                      name: (activePanel === 'A' ? parcelA : parcelB)!.name,
+                    }
+                  : null
+              }
+            />
+
+            {panelFile?.serverPath && (
+              <RoiPanel
+                panel={activePanel}
+                filePath={panelFile.serverPath}
+                crosshair={{
+                  x: panelCrosshair.x,
+                  y: panelCrosshair.y,
+                  z: panelCrosshair.z,
+                }}
+                atlasId={panelAtlas.id}
+                crosshairParcel={activePanel === 'A' ? parcelA : parcelB}
+              />
+            )}
+
+            {panelFile?.serverPath && (
+              <AtlasConnectivityPanel
+                filePath={panelFile.serverPath}
+                atlasId={panelAtlas.id}
+                atlasThreshold={panelAtlas.threshold}
+              />
+            )}
+
+            <ViewerControls />
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
-
-/** The AAL region names the educational surface mesh nodes correspond to, in
- *  node order. Kept here because only the BOLD-map wiring needs them. */
-const SURFACE_ROI_NAMES = [
-  'Precentral Gyrus', 'Precentral Gyrus', 'Superior Frontal Gyrus',
-  'Superior Frontal Gyrus', 'Medial Prefrontal Cortex', 'Middle Frontal Gyrus',
-  'Inferior Frontal Gyrus', 'Supplementary Motor Area', 'Superior Temporal Gyrus',
-  'Superior Temporal Gyrus', 'Middle Temporal Gyrus', 'Middle Temporal Gyrus',
-  'Fusiform Gyrus', 'Temporal Pole', 'Superior Parietal Gyrus',
-  'Superior Parietal Gyrus', 'Inferior Parietal Lobule', 'Inferior Parietal Lobule',
-  'Calcarine Sulcus', 'Calcarine Sulcus', 'Cuneus', 'Lingual Gyrus',
-  'Hippocampus', 'Hippocampus', 'Amygdala', 'Amygdala', 'Anterior Cingulate',
-  'Posterior Cingulate', 'Precuneus', 'Insula', 'Thalamus', 'Thalamus',
-  'Caudate Nucleus', 'Caudate Nucleus', 'Putamen', 'Putamen', 'Cerebellum',
-  'Cerebellum',
-];

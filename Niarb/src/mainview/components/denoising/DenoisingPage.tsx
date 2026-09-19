@@ -51,6 +51,7 @@ import {
   defaultConfig,
   describeRequest,
 } from './denoisingCopy';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 const POLICIES: OutlierPolicy[] = ['flag', 'censor', 'spike_regress'];
 
@@ -198,12 +199,12 @@ export function DenoisingPage() {
   } = useAppStore();
 
   const files = dataset?.files || [];
-  const [selectedPath, setSelectedPath] = useState<string>('');
-  const [outputDir, setOutputDir] = useState('');
-  const [config, setConfig] = useState<DenoisingRunConfig>(() => defaultConfig(''));
+  const [selectedPath, setSelectedPath] = usePersistentState<string>('denoise.selectedPath', '');
+  const [outputDir, setOutputDir] = usePersistentState('denoise.outputDir', '');
+  const [config, setConfig] = usePersistentState<DenoisingRunConfig>('denoise.config', () => defaultConfig(''));
   const [probe, setProbe] = useState<DenoisingApplicable | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
-  const [manualTr, setManualTr] = useState<string>('');
+  const [manualTr, setManualTr] = usePersistentState<string>('denoise.manualTr', '');
   const [isRunning, setIsRunning] = useState(false);
   const [status, setStatus] = useState<DenoisingStatus | null>(null);
   const [qc, setQc] = useState<DenoisingQcResult | null>(null);
@@ -258,8 +259,12 @@ export function DenoisingPage() {
       .then((info) => {
         if (cancelled) return;
         setProbe(info);
-        setManualTr(info.tr_s ? String(info.tr_s) : '');
-        setConfig((prev) => ({
+        // Coming back to the same file (tab switch, reload) keeps every choice
+        // the user made; only a different file starts from its own defaults.
+        setConfig((prev) => {
+          if (prev.file_path === selectedPath) return prev;
+          setManualTr(info.tr_s ? String(info.tr_s) : '');
+          return {
           ...defaultConfig(selectedPath),
           bandpass: { ...prev.bandpass, enabled: info.can_bandpass },
           outliers: {
@@ -267,7 +272,8 @@ export function DenoisingPage() {
             policy: info.default_policy,
             fd_thresh_mm: info.fd_available ? 0.5 : null,
           },
-        }));
+          };
+        });
       })
       .catch(() => {
         if (!cancelled) setProbeError('This file could not be inspected for denoising.');

@@ -89,6 +89,12 @@ function stopPythonBackend() {
 // ===== Main Window =====
 
 async function getMainViewUrl(): Promise<string> {
+	// ./niarb launches the built app: always load the bundled views, never a
+	// dev server — a Vite client reloads the page when its socket drops (e.g.
+	// after the machine sleeps), and a foreign server on :5173 would be loaded.
+	if (process.env.NIARB_STANDALONE === "1") {
+		return "views://mainview/index.html";
+	}
 	const channel = await Updater.localInfo.channel();
 	if (channel === "dev") {
 		try {
@@ -108,7 +114,7 @@ async function getMainViewUrl(): Promise<string> {
 startPythonBackend().then((success) => {
 	if (!success) {
 		console.warn(
-			"Python backend not available. ML analysis and preprocessing will be disabled.",
+			"Python backend not available. Preprocessing and analysis will be disabled.",
 		);
 	}
 });
@@ -117,7 +123,7 @@ startPythonBackend().then((success) => {
 const url = await getMainViewUrl();
 
 const mainWindow = new BrowserWindow({
-	title: "Niarb - fMRI & MRI Visualization & ML Analysis",
+	title: "Niarb — fMRI & MRI preprocessing, visualisation and analysis",
 	url,
 	frame: {
 		width: 1400,

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 import { api } from '../services/api';
 
 /**
@@ -144,7 +145,9 @@ function normalise(layers: OverlayLayer[]): OverlayLayer[] {
   return [...base, ...rest].map((l, i) => ({ ...l, order: i }));
 }
 
-export const useOverlayStore = create<OverlayState>((set, get) => ({
+export const useOverlayStore = create<OverlayState>()(
+  persist(
+    (set) => ({
   panels: { A: [], B: [] },
   panelCount: 1,
   linkCrosshairs: false,
@@ -235,7 +238,23 @@ export const useOverlayStore = create<OverlayState>((set, get) => ({
     })),
 
   setLinkCrosshairs: (v) => set({ linkCrosshairs: v }),
-}));
+    }),
+    {
+      // The layer stack is part of what the user built; it must survive a tab
+      // switch, a reload and a resume from sleep. Layers point at files by
+      // path, so persisting them costs a few hundred bytes.
+      name: 'niarb-overlay-layers',
+      partialize: (state) => ({
+        panels: {
+          A: state.panels.A.filter((l) => l.source.type !== 'client-file'),
+          B: state.panels.B.filter((l) => l.source.type !== 'client-file'),
+        },
+        panelCount: state.panelCount,
+        linkCrosshairs: state.linkCrosshairs,
+      }),
+    },
+  ),
+);
 
 /** The layers a panel should draw, bottom-first. Hidden layers are excluded. */
 export function visibleLayers(layers: OverlayLayer[]): OverlayLayer[] {

@@ -4,6 +4,7 @@ import { getCachedFile } from '../../services/fileCache';
 import { urlForLayer, visibleLayers } from '../../stores/overlayStore';
 import type { OverlayLayer } from '../../stores/overlayStore';
 import type { NiftiVolume } from '../../types';
+import { affineOf, fileVoxelToMm, mmToFileVoxel } from './voxelSpace';
 
 export interface AtlasLabel {
   index: number;
@@ -14,6 +15,8 @@ export interface AtlasLabel {
 /** What the crosshair readout reports back: the voxel, plus the value each
  *  visible layer holds there, keyed by the layer's NiiVue name. */
 export interface CrosshairReading {
+  /** Voxel indices in the base FILE's own grid (what nibabel indexes), not
+   *  NiiVue's RAS-reoriented grid — see voxelSpace.ts. */
   vox: { x: number; y: number; z: number };
   mm?: { x: number; y: number; z: number };
   /** layer.name -> raw value at this voxel */
@@ -28,7 +31,8 @@ interface NiiVueViewerProps {
   /** Fallback base volume, used only when the base layer is a `client-file`
    *  whose File is no longer in the in-memory cache (e.g. after a reload). */
   fallbackVolume?: NiftiVolume | null;
-  mode: '2d' | '3d' | 'multiplanar';
+  /** '2d' = slices only; '2d3d' = the same slices plus a 3D render tile. */
+  mode: '2d' | '2d3d';
   /** Which slice to show in 2D. 'all' is the MRIcroGL-style multiplanar view;
    *  the single-axis options replace what the retired canvas viewer offered. */
   sliceAxis?: 'axial' | 'sagittal' | 'coronal' | 'all';
@@ -118,7 +122,25 @@ function needsNearest(layers: OverlayLayer[]): boolean {
  * rebuild that used to wipe `nv.volumes` and re-load from the file cache —
  * which is why overlays used to vanish whenever the base colormap changed.
  */
-export function NiiVueViewer({
+/** NiiVue slice-type ids (SLICE_TYPE in @niivue/niivue). */
+const SLICE = { AXIAL: 0, CORONAL: 1, SAGITTAL: 2, MULTIPLANAR: 3, RENDER: 4 } as const;
+/** multiplanarShowRender values (SHOW_RENDER in @niivue/niivue). */
+const SHOW_RENDER = { NEVER: 0, ALWAYS: 1 } as const;
+
+/**
+ * The public viewer. It owns nothing but a "GL epoch": when the WebGL context
+ * is lost — which is what a suspend/resume or a GPU reset does — the canvas is
+ * dead for good, so the inner viewer is remounted on a fresh canvas and simply
+ * reloads its layer stack. Without this the viewer stayed black after sleep.
+ */
+export function NiiVueViewer(props: NiiVueViewerProps) {
+  const [epoch, setEpoch] = useState(0);
+  const onContextLost = useCallback(() => setEpoch((e) => e + 1), []);
+  return <NiiVueCanvas key={epoch} {...props} onContextLost={onContextLost} />;
+}
+
+function NiiVueCanvas({
+  onContextLost,
   layers,
   fallbackVolume = null,
   mode,
@@ -128,7 +150,7 @@ export function NiiVueViewer({
   gotoVoxel = null,
   timepoint,
   onReady,
-}: NiiVueViewerProps) {
+}: NiiVueViewerProps & { onContextLost: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const nvRef = useRef<Niivue | null>(null);
   const [ready, setReady] = useState(false);
@@ -166,6 +188,36 @@ export function NiiVueViewer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Recover from a lost WebGL context (suspend/resume, GPU reset, driver
+  // restart). The context never comes back usable on this canvas, so remount.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const remountSoon = () => {
+      if (timer) return;
+      timer = setTimeout(onContextLost, 300);
+    };
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      remountSoon();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const gl = (nvRef.current as any)?.gl as WebGL2RenderingContext | undefined;
+      if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) remountSoon();
+    };
+    canvas.addEventListener('webglcontextlost', onLost);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      if (timer) clearTimeout(timer);
+      canvas.removeEventListener('webglcontextlost', onLost);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [onContextLost]);
 
   /** Load one layer into an NVImage — from a URL, or from the in-memory File
    *  cache for volumes the user dropped in on the Setup page. */
@@ -328,7 +380,12 @@ export function NiiVueViewer({
     const nv = nvRef.current as any;
     if (!nv || !ready || !gotoVoxel) return;
     try {
-      const frac = nv.vox2frac([gotoVoxel.x, gotoVoxel.y, gotoVoxel.z]);
+      // The requested voxel is in FILE index space; go through millimetres so
+      // an LAS scan does not land in the mirrored hemisphere.
+      const affine = affineOf(nv.volumes?.[0]?.hdr);
+      const frac = affine
+        ? nv.mm2frac(fileVoxelToMm(affine, [gotoVoxel.x, gotoVoxel.y, gotoVoxel.z]), 0, true)
+        : nv.vox2frac([gotoVoxel.x, gotoVoxel.y, gotoVoxel.z]);
       nv.scene.crosshairPos = frac;
       nv.drawScene();
       nv.createOnLocationChange();
@@ -338,21 +395,35 @@ export function NiiVueViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gotoVoxel?.n, ready]);
 
-  // Slice type / render mode
+  // Slice type / render mode. 2D+3D keeps the slices and adds a render tile
+  // of the same layer stack: in the three-up view NiiVue's own 2×2 layout,
+  // for a single orientation a side-by-side custom layout.
   useEffect(() => {
-    const nv = nvRef.current;
+    const nv = nvRef.current as any;
     if (!nv || !ready) return;
-    if (mode === '3d') {
-      nv.setSliceType(nv.sliceTypeRender);
-      return;
+    const axis =
+      sliceAxis === 'axial'
+        ? SLICE.AXIAL
+        : sliceAxis === 'coronal'
+          ? SLICE.CORONAL
+          : sliceAxis === 'sagittal'
+            ? SLICE.SAGITTAL
+            : SLICE.MULTIPLANAR;
+    try {
+      nv.clearCustomLayout?.();
+      nv.opts.multiplanarShowRender = mode === '2d3d' ? SHOW_RENDER.ALWAYS : SHOW_RENDER.NEVER;
+      if (mode === '2d3d' && axis !== SLICE.MULTIPLANAR) {
+        nv.setCustomLayout([
+          { sliceType: axis, position: [0, 0, 0.5, 1] },
+          { sliceType: SLICE.RENDER, position: [0.5, 0, 0.5, 1] },
+        ]);
+      } else {
+        nv.setSliceType(axis);
+      }
+      nv.drawScene();
+    } catch (err) {
+      console.warn('Could not switch the view layout:', err);
     }
-    const byAxis = {
-      axial: nv.sliceTypeAxial,
-      coronal: nv.sliceTypeCoronal,
-      sagittal: nv.sliceTypeSagittal,
-      all: nv.sliceTypeMultiplanar,
-    } as const;
-    nv.setSliceType(byAxis[sliceAxis] ?? nv.sliceTypeMultiplanar);
   }, [mode, sliceAxis, ready]);
 
   // Crosshair visibility
@@ -381,15 +452,25 @@ export function NiiVueViewer({
           }
         }
       }
-      const mm = Array.isArray(data.mm)
-        ? { x: data.mm[0], y: data.mm[1], z: data.mm[2] }
-        : undefined;
+      const mm =
+        data.mm && data.mm.length >= 3
+          ? { x: Number(data.mm[0]), y: Number(data.mm[1]), z: Number(data.mm[2]) }
+          : undefined;
+      // NiiVue's data.vox is RAS-reoriented; convert to the file's own grid.
+      let vox = { x: Math.round(data.vox[0]), y: Math.round(data.vox[1]), z: Math.round(data.vox[2]) };
+      const base = nv.volumes?.[0] as any;
+      const affine = affineOf(base?.hdr);
+      if (affine && mm) {
+        const dims = base.hdr.dims;
+        const [i, j, k] = mmToFileVoxel(
+          affine,
+          [mm.x, mm.y, mm.z],
+          dims ? [dims[1], dims[2], dims[3]] : undefined,
+        );
+        vox = { x: i, y: j, z: k };
+      }
       cb({
-        vox: {
-          x: Math.round(data.vox[0]),
-          y: Math.round(data.vox[1]),
-          z: Math.round(data.vox[2]),
-        },
+        vox,
         mm,
         values,
       });

@@ -170,6 +170,22 @@ async def _run_preprocessing(task_id: str, config: dict):
                 step_key = f"{step}" if len(file_paths) == 1 else f"{step} [{file_label}]"
                 status = gated[si][1]
 
+                # The user cancelled: a running step cannot be interrupted, but
+                # nothing after it may start. Recorded as an explicit skip.
+                if tasks[task_id].get("cancel_requested"):
+                    step_results.append({
+                        "step": step_key,
+                        "status": "skipped",
+                        "progress": 1.0,
+                        "message": f"{step} not run: cancelled",
+                        "skip_reason": "Cancelled by the user before this step started.",
+                        "has_preview": False,
+                        "has_qc": _has_qc(step),
+                        "qc_status": "skipped",
+                    })
+                    tasks[task_id]["steps"] = list(step_results)
+                    continue
+
                 # ---- HARD GATE: never silently no-op a non-applicable step.
                 if status == "not_applicable":
                     spec = _STEP_SPECS.get(step, {})
@@ -393,8 +409,12 @@ async def _run_preprocessing(task_id: str, config: dict):
                     logger.error(f"Preprocessing step {step} failed for {file_label}: {e}", exc_info=True)
                     break  # Skip remaining steps for this file
 
-    tasks[task_id]["status"] = "failed" if had_failure else "completed"
-    msg = "Preprocessing completed with errors" if had_failure else "Preprocessing complete"
+    if tasks[task_id].get("cancel_requested"):
+        tasks[task_id]["status"] = "cancelled"
+        msg = "Preprocessing cancelled"
+    else:
+        tasks[task_id]["status"] = "failed" if had_failure else "completed"
+        msg = "Preprocessing completed with errors" if had_failure else "Preprocessing complete"
 
     # Record one reproducible action per file that had any resolved activity
     # (executed OR hard-gated steps). The record faithfully reflects the
@@ -477,6 +497,48 @@ async def _run_preprocessing(task_id: str, config: dict):
         _record_qc(_qc_res, _qc_step, _qc_in, _qc_out)
 
     await broadcast_progress(task_id, "all", 1.0, msg)
+
+
+@router.post("/preprocessing/cancel/{task_id}")
+async def cancel_preprocessing(task_id: str):
+    """Stop a run after the step that is executing now.
+
+    A step runs in a worker thread and cannot be killed mid-computation
+    without risking a half-written file, so cancellation is honest about it:
+    the current step finishes, every later step is skipped with a reason.
+    """
+    task = tasks.get(task_id)
+    if not task or task.get("type") != "preprocessing":
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.get("status") != "running":
+        return {"cancelled": False, "status": task.get("status")}
+    task["cancel_requested"] = True
+    return {"cancelled": True, "status": "cancelling"}
+
+
+@router.post("/preprocessing/mask-preview")
+async def brain_mask_preview(body: dict):
+    """Preview the brain mask brain extraction would apply — nothing is written.
+
+    Body: ``{file_path, parameters}`` with the skull_stripping parameters
+    (mask_type, bounds, ellipsoid, intensity_pct, dilate_voxels, erode_voxels).
+    """
+    from pipelines._base import StepNotApplicableError
+    from preprocessing_meta.mask_preview import render_mask_preview
+
+    raw_path = body.get("file_path") or ""
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="file_path is required")
+    file_path = _path_allowed(raw_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    try:
+        return await asyncio.to_thread(render_mask_preview, str(file_path), body.get("parameters") or {})
+    except StepNotApplicableError as e:
+        raise HTTPException(status_code=400, detail=e.reason)
+    except Exception as e:  # pragma: no cover - defensive
+        logger.error("mask preview failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Mask preview failed: {e}")
 
 
 @router.get("/preprocessing/applicable")

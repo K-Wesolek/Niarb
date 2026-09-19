@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, Activity, Play, Info, Loader2 } from 'lucide-react';
+import { Crosshair, Activity, Play, Info, Loader2, X } from 'lucide-react';
 import {
   LineChart,
   Line,
@@ -14,6 +14,7 @@ import { api } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 import { extractTimeseries } from '../../services/niftiLoader';
 import type { NiftiVolume } from '../../types';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 type Vox = { x: number; y: number; z: number };
 
@@ -33,6 +34,8 @@ interface Props {
   onClearOverlay?: () => void;
   /** Move the viewer crosshair to a voxel (from the manual x/y/z inputs). */
   onSetCrosshair?: (x: number, y: number, z: number) => void;
+  /** Close the tool (it is toggled from the viewer toolbar). */
+  onClose?: () => void;
 }
 
 type SeedResult = {
@@ -40,11 +43,11 @@ type SeedResult = {
   seed: [number, number, number];
   threshold: number;
   n_timepoints: number;
-  n_voxels_suprathreshold: number;
-  r_max: number;
-  r_min: number;
-  r_peak_excluding_seed: number;
-  f_peak: number;
+  n_voxels_suprathreshold: number | null;
+  r_max: number | null;
+  r_min: number | null;
+  r_peak_excluding_seed: number | null;
+  f_peak: number | null;
 };
 
 type TsResult = {
@@ -56,13 +59,22 @@ type TsResult = {
 
 const fmtVox = (v: Vox) => `(${v.x}, ${v.y}, ${v.z})`;
 
+/** The backend serialises NaN/±inf as null (e.g. a seed with a flat signal);
+ *  formatting must never throw, or the whole panel goes down with it. */
+const fmtNum = (v: number | null | undefined, digits: number) =>
+  typeof v === 'number' && Number.isFinite(v)
+    ? digits === 0
+      ? v.toLocaleString()
+      : v.toFixed(digits)
+    : 'n/a';
+
 /**
  * Voxel-level functional connectivity on the loaded 4D scan:
  *  - seed → voxel correlation ("F") map with a live |r| threshold, and
  *  - voxel ↔ voxel comparison (BOLD-over-time + Pearson r).
  * The user picks voxels by moving the viewer crosshair and capturing it here.
  */
-export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onShowOverlay, onThreshold, onClearOverlay, onSetCrosshair }: Props) {
+export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onShowOverlay, onThreshold, onClearOverlay, onSetCrosshair, onClose }: Props) {
   const addNotification = useAppStore((s) => s.addNotification);
 
   const [showInfo, setShowInfo] = useState(false);
@@ -80,13 +92,15 @@ export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onSho
   };
 
   // ----- Seed → voxel correlation (F-map) -----
-  const [seed, setSeed] = useState<Vox | null>(null);
-  const [threshold, setThreshold] = useState(0.3);
-  const [seedResult, setSeedResult] = useState<SeedResult | null>(null);
+  // Keyed by file: a seed or voxel pair belongs to the scan it was picked on.
+  const fcKey = `viz.fc.${filePath}`;
+  const [seed, setSeed] = usePersistentState<Vox | null>(`${fcKey}.seed`, null);
+  const [threshold, setThreshold] = usePersistentState(`${fcKey}.threshold`, 0.3);
+  const [seedResult, setSeedResult] = usePersistentState<SeedResult | null>(`${fcKey}.seedResult`, null);
   const [seedLoading, setSeedLoading] = useState(false);
   const [showStatHelp, setShowStatHelp] = useState(false);
   // When true, recomputing the map also refreshes the on-brain overlay live.
-  const [liveOverlay, setLiveOverlay] = useState(false);
+  const [liveOverlay, setLiveOverlay] = usePersistentState(`${fcKey}.liveOverlay`, false);
   const liveOverlayRef = useRef(liveOverlay);
   liveOverlayRef.current = liveOverlay;
   const hasComputedRef = useRef(false);
@@ -139,8 +153,8 @@ export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onSho
   };
 
   // ----- Voxel ↔ voxel -----
-  const [voxA, setVoxA] = useState<Vox | null>(null);
-  const [voxB, setVoxB] = useState<Vox | null>(null);
+  const [voxA, setVoxA] = usePersistentState<Vox | null>(`${fcKey}.voxA`, null);
+  const [voxB, setVoxB] = usePersistentState<Vox | null>(`${fcKey}.voxB`, null);
   const [ts, setTs] = useState<TsResult | null>(null);
   const [tsLoading, setTsLoading] = useState(false);
 
@@ -220,6 +234,15 @@ export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onSho
         >
           <Info size={14} />
         </button>
+        {onClose && (
+          <button
+            onClick={onClose}
+            className="p-1 text-ink-muted hover:text-ink transition-colors"
+            title="Close the connectivity tools"
+          >
+            <X size={14} />
+          </button>
+        )}
       </div>
 
       {showInfo && (
@@ -244,7 +267,7 @@ export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onSho
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 p-3">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 p-3">
         {/* ===== Seed → voxel F-map ===== */}
         <div className="space-y-2">
           <div className="flex items-center gap-2">
@@ -331,22 +354,22 @@ export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onSho
               <div className="grid grid-cols-2 gap-1.5 text-xs">
                 <Stat
                   label="Voxels kept"
-                  value={seedResult.n_voxels_suprathreshold.toLocaleString()}
+                  value={fmtNum(seedResult.n_voxels_suprathreshold, 0)}
                   help="How many voxels survive the threshold — i.e. correlate with the seed at |r| ≥ your cutoff. More = a larger connected area."
                 />
                 <Stat
                   label="Peak r"
-                  value={seedResult.r_peak_excluding_seed.toFixed(3)}
+                  value={fmtNum(seedResult.r_peak_excluding_seed, 3)}
                   help="The strongest correlation found with any other voxel (r from −1 to +1; the seed’s own r=1 is excluded). Near +1 = a voxel whose signal tracks the seed almost perfectly."
                 />
                 <Stat
                   label="Peak F"
-                  value={seedResult.f_peak.toFixed(1)}
+                  value={fmtNum(seedResult.f_peak, 1)}
                   help="The peak correlation expressed as an F statistic — a significance-style number derived from r and the scan length. Bigger = less likely to be chance."
                 />
                 <Stat
                   label="r range"
-                  value={`${seedResult.r_min.toFixed(2)} … ${seedResult.r_max.toFixed(2)}`}
+                  value={`${fmtNum(seedResult.r_min, 2)} … ${fmtNum(seedResult.r_max, 2)}`}
                   help="The most negative and most positive correlations anywhere in the brain for this seed."
                 />
               </div>
@@ -440,7 +463,7 @@ export function FunctionalConnectivityPanel({ filePath, crosshair, volume, onSho
             <div className="text-xs text-ink">
               Pearson r ={' '}
               <span className="font-mono font-semibold text-accent">
-                {ts.pairwise_r != null ? ts.pairwise_r.toFixed(3) : 'n/a'}
+                {fmtNum(ts.pairwise_r, 3)}
               </span>
               <span className="text-ink-muted"> — see chart below</span>
             </div>

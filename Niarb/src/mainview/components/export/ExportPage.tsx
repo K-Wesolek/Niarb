@@ -14,6 +14,7 @@ import { InfoCard } from '../common/Tooltip';
 import { useAppStore } from '../../stores/appStore';
 import { api } from '../../services/api';
 import type { ExportConfig } from '../../types';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 interface ExportOption {
   format: ExportConfig['format'];
@@ -133,8 +134,8 @@ export function ExportPage() {
   const { analysisResults, setCurrentPage, addNotification, backendStatus } =
     useAppStore();
 
-  const [selectedFormat, setSelectedFormat] = useState<ExportConfig['format'] | null>(null);
-  const [options, setOptions] = useState<Record<string, boolean>>({});
+  const [selectedFormat, setSelectedFormat] = usePersistentState<ExportConfig['format'] | null>('export.format', null);
+  const [options, setOptions] = usePersistentState<Record<string, boolean>>('export.options', {});
   const [selectedAnalyses, setSelectedAnalyses] = useState<Set<string>>(new Set());
   const [isExporting, setIsExporting] = useState(false);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);

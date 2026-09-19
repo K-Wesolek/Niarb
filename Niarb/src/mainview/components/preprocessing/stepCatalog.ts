@@ -192,6 +192,7 @@ export const PREPROCESSING_STEPS: StepConfig[] = [
           { value: 'whole-brain', label: 'Whole brain (structural)' },
           { value: 'epi', label: 'EPI (functional)' },
           { value: 'gm', label: 'Grey matter only' },
+          { value: 'manual', label: 'Manual box (set in the mask editor below)' },
         ],
         tooltip:
           'Automatic picks the EPI estimator for 4D runs and the T1 estimator for structural scans.',

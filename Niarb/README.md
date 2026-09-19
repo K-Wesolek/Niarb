@@ -8,20 +8,23 @@ See [`../CLAUDE.md`](../CLAUDE.md) for the full product spec.
 
 ## TL;DR — run it
 
-Two terminals, from `Niarb/`:
+As a desktop application (its own window, no browser), from `Niarb/`:
 
 ```bash
-# terminal 1 — backend
-./run_backend.sh          # http://localhost:8645
-
-# terminal 2 — frontend
-bun run hmr               # http://localhost:5173
+./niarb              # builds if the code changed, starts the backend, opens the window
+./niarb --install    # once: adds "Niarb" to the application menu
 ```
 
-Then open **<http://localhost:5173>**. First time only, see [Setup](#setup) below.
+`./niarb` loads the built bundle (no Vite dev server), so the window does not
+reload itself after the machine sleeps, and closing the window stops the
+backend it started. Logs: `~/.niarb/logs/`. First time only, see [Setup](#setup).
 
-> **Do not use `bun run dev`** — the Electrobun desktop shell segfaults on this
-> machine. `bun run hmr` + a browser is the supported development loop.
+For development with hot reload in a browser, two terminals:
+
+```bash
+./run_backend.sh          # http://localhost:8645
+bun run hmr               # http://localhost:5173
+```
 
 ---
 

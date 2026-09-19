@@ -21,6 +21,7 @@ import { EduControlPanel, type EduControlState } from './EduControlPanel';
 import { EduInfoPanel } from './EduInfoPanel';
 import { toggleSelection } from './surfaceColors';
 import { CONNECTOME_PROVENANCE, type EduHub, type EduNetwork } from './eduConnectome';
+import { usePersistentState } from '../../stores/uiStateStore';
 
 /** The geometry never changes, so it survives page switches. */
 let cachedMesh: MeshGeometryData | null = null;
@@ -40,7 +41,7 @@ export function Edu3DBrainPage() {
   const [mesh, setMesh] = useState<MeshGeometryData | null>(cachedMesh);
   const [meshError, setMeshError] = useState<string | null>(null);
 
-  const [state, setState] = useState<EduControlState>(INITIAL_STATE);
+  const [state, setState] = usePersistentState<EduControlState>('edu3d.controls', INITIAL_STATE);
   const [surface, setSurface] = useState<SurfaceLabels | null>(null);
   const [surfaceLoading, setSurfaceLoading] = useState(false);
   const [surfaceError, setSurfaceError] = useState<string | null>(null);

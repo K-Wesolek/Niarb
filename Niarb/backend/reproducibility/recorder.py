@@ -13,6 +13,18 @@ from typing import Optional
 
 logger = logging.getLogger("neurovis.reproducibility.recorder")
 
+#: UI events that say where the user clicked, not what they did to the data or
+#: which visualisation they built. They never enter the notebook.
+NAVIGATION_KINDS = frozenset({
+    "navigate", "page_navigate", "tab_switch", "view_mode", "panel_toggle",
+    "sidebar_toggle", "scroll", "focus",
+})
+
+
+def is_navigation(kind) -> bool:
+    k = str(kind or "").lower()
+    return k in NAVIGATION_KINDS or k.endswith("_navigate")
+
 
 def record_data_op(
     kind: str,
@@ -66,10 +78,15 @@ def record_ui(
 ):
     """Record a UI-only action (Markdown narrative only, never code).
 
-    Returns the created Action on success, or None on any failure. Never
-    raises.
+    Navigation (``is_navigation``) is dropped: the notebook records choices
+    that matter for reproducing data and visualisations, not tab clicks.
+
+    Returns the created Action on success, or None when dropped or on any
+    failure. Never raises.
     """
     try:
+        if is_navigation(kind):
+            return None
         from .session import get_current_session
 
         session = get_current_session()

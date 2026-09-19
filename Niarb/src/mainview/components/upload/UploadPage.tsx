@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { Upload, FileText, X, Eye, ArrowRight, FolderOpen, AlertCircle, Table, Users, FolderInput, Filter, Trash2, Sparkles, Download as DownloadIcon, Brain, Activity } from 'lucide-react';
+import { Upload, FileText, X, Eye, ArrowRight, FolderOpen, FolderInput, Filter, Trash2, Sparkles, Brain, Activity, Loader2, Wand2, CheckCircle2, Layers } from 'lucide-react';
 import { PageLayout } from '../layout/PageLayout';
 import { InfoCard } from '../common/Tooltip';
 import { useAppStore } from '../../stores/appStore';
@@ -7,121 +7,69 @@ import { loadNiftiFile } from '../../services/niftiLoader';
 import { cacheFile, clearFileCache } from '../../services/fileCache';
 import { api } from '../../services/api';
 import type { DatasetFile } from '../../types';
+import type { SampleMeta } from '../../services/api';
+import { usePersistentState } from '../../stores/uiStateStore';
+import { ensureVolume } from '../../services/sessionRestore';
 
 export function UploadPage() {
   const { dataset, addFiles, removeFile, clearAllFiles, updateFile, setActiveVolume, setCurrentPage, addNotification, backendStatus } =
     useAppStore();
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [groupAssignment, setGroupAssignment] = useState<Record<string, string>>({});
-  const [bulkGroup, setBulkGroup] = useState('');
   const [loadingProgress, setLoadingProgress] = useState({ current: 0, total: 0, fileName: '', startTime: 0 });
-  const [subfolderFilter, setSubfolderFilter] = useState('');
+  const [subfolderFilter, setSubfolderFilter] = usePersistentState('upload.subfolderFilter', '');
   const folderInputRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef(false);
 
-  // ===== Bundled sample datasets (WP1) =====
-  type SampleMeta = { id: string; name: string; modality: string; path: string; description: string };
+  // ===== Bundled datasets — real scans, fully offline =====
   const [samples, setSamples] = useState<SampleMeta[]>([]);
   const [samplesLoading, setSamplesLoading] = useState(false);
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
-  const [richerStatus, setRicherStatus] = useState<string | null>(null);
-  const [fetchingRicher, setFetchingRicher] = useState(false);
 
   useEffect(() => {
     if (!backendStatus.connected) return;
     setSamplesLoading(true);
     api
       .listSamples()
-      .then((s) => setSamples(s))
+      .then((s) => setSamples(s.filter((x) => x.featured)))
       .catch(() => {/* backend gone — silent; banner already shown */})
       .finally(() => setSamplesLoading(false));
   }, [backendStatus.connected]);
+
+  const loadedSampleNames = new Set((dataset?.files ?? []).filter((f) => f.origin === 'sample').map((f) => f.name));
 
   const handleLoadSample = useCallback(
     async (sample: SampleMeta) => {
       setLoadingSampleId(sample.id);
       try {
         const result = await api.loadSample(sample.id);
-        if (result.format === 'group') {
-          // Multi-subject: each backend file becomes a DatasetFile with label-based group.
-          const newFiles: DatasetFile[] = result.files.map((f) => {
-            const name = f.path.split('/').pop() || `subject_${f.label}`;
-            return {
-              id: f.id,
-              name,
-              path: name,
-              size: 0,
-              format: 'nifti',
-              loaded: false,
-              group: result.groups[f.label] ?? `group_${f.label}`,
-              serverPath: f.path,
-            };
-          });
-          addFiles(newFiles);
-          addNotification('success', `Loaded ${newFiles.length} files from sample "${sample.name}" (groups: ${result.groups.join(', ')}).`);
-        } else {
-          const name = result.path.split('/').pop() || sample.name;
-          const datasetFile: DatasetFile = {
-            id: result.id,
-            name,
-            path: name,
-            size: 0,
-            format: 'nifti',
-            loaded: false,
-            serverPath: result.path,
-          };
-          // Best-effort: enrich size + shape via /file/info
-          try {
-            const info = await api.getFileInfo(result.path);
-            (datasetFile as DatasetFile & { shape?: number[] }).path = name;
-            // Stash shape on a synthetic volume header so the list shows dims.
-            datasetFile.volume = {
-              header: { dims: info.shape, pixDims: info.voxel_size, datatypeCode: 16, description: info.description, affine: [], voxOffset: 0 },
-              data: new Float32Array(0),
-              shape: [info.shape[0] ?? 0, info.shape[1] ?? 0, info.shape[2] ?? 0],
-              timepoints: info.shape[3] ?? 1,
-              min: 0,
-              max: 0,
-            };
-          } catch {/* non-fatal — file still usable for backend */}
-          addFiles([datasetFile]);
-          addNotification('success', `Loaded sample "${sample.name}".`);
-        }
+        const datasetFile: DatasetFile = {
+          id: result.id,
+          name: sample.name,
+          path: sample.path.split('/').pop() || sample.name,
+          size: 0,
+          format: 'nifti',
+          loaded: false,
+          serverPath: result.path,
+          origin: 'sample',
+        };
+        addFiles([datasetFile]);
+        // Parse it in the browser too, so the viewer and the BOLD chart work.
+        const volume = await ensureVolume(result.id);
+        if (volume && !useAppStore.getState().activeVolume) setActiveVolume(volume, result.id);
+        addNotification('success', `Loaded "${sample.name}".`);
       } catch (err) {
         addNotification('error', `Failed to load sample: ${err instanceof Error ? err.message : 'unknown error'}`);
       } finally {
         setLoadingSampleId(null);
       }
     },
-    [addFiles, addNotification],
+    [addFiles, addNotification, setActiveVolume],
   );
 
-  const handleFetchRicher = useCallback(async () => {
-    setFetchingRicher(true);
-    setRicherStatus(null);
-    try {
-      const res = await api.fetchRicherSamples(5);
-      if (res.status === 'ok') {
-        setRicherStatus(`Downloaded ${res.n_subjects ?? 0} subjects from development_fmri.`);
-        addNotification('success', `Richer dataset fetched (${res.n_subjects ?? 0} subjects). Reloading sample list…`);
-        // Refresh the sample list so the new entries show up.
-        try { setSamples(await api.listSamples()); } catch {/* noop */}
-      } else {
-        setRicherStatus(res.message || 'Could not fetch richer dataset (offline).');
-        addNotification('info', res.message || 'Richer dataset unavailable (likely offline).');
-      }
-    } catch (err) {
-      setRicherStatus(err instanceof Error ? err.message : 'Fetch failed');
-      addNotification('error', 'Could not contact backend to fetch richer dataset.');
-    } finally {
-      setFetchingRicher(false);
-    }
-  }, [addNotification]);
-
-  const sampleIcon = (modality: string) => {
-    if (modality === 'fmri_rest' || modality === 'fmri_4d') return <Activity size={18} className="text-accent" />;
-    if (modality === 'group') return <Users size={18} className="text-accent" />;
+  const sampleIcon = (sample: SampleMeta) => {
+    if (sample.use_for === 'overlay') return <Layers size={18} className="text-accent" />;
+    if (sample.modality.startsWith('fmri')) return <Activity size={18} className="text-accent" />;
     return <Brain size={18} className="text-accent" />;
   };
 
@@ -148,7 +96,6 @@ export function UploadPage() {
       }
 
       if (entries.some((e) => e.isDirectory)) {
-        // Process directories — use folder names as group labels
         await processDirectoryEntries(entries);
       } else {
         const files = Array.from(e.dataTransfer.files);
@@ -160,7 +107,7 @@ export function UploadPage() {
 
   const processDirectoryEntries = async (entries: FileSystemEntry[]) => {
     setIsLoading(true);
-    const allFiles: { file: File; group: string }[] = [];
+    const allFiles: File[] = [];
 
     const readDir = (dirEntry: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> => {
       return new Promise((resolve) => {
@@ -175,17 +122,14 @@ export function UploadPage() {
 
     for (const entry of entries) {
       if (entry.isDirectory) {
-        const groupName = entry.name;
         const children = await readDir(entry as FileSystemDirectoryEntry);
         for (const child of children) {
           if (child.isFile && isValidNeuroimagingFile(child.name)) {
-            const file = await getFile(child as FileSystemFileEntry);
-            allFiles.push({ file, group: groupName });
+            allFiles.push(await getFile(child as FileSystemFileEntry));
           }
         }
       } else if (entry.isFile && isValidNeuroimagingFile(entry.name)) {
-        const file = await getFile(entry as FileSystemFileEntry);
-        allFiles.push({ file, group: '' });
+        allFiles.push(await getFile(entry as FileSystemFileEntry));
       }
     }
 
@@ -195,7 +139,7 @@ export function UploadPage() {
       return;
     }
 
-    await loadFilesWithGroups(allFiles);
+    await loadFiles(allFiles);
     setIsLoading(false);
   };
 
@@ -212,8 +156,7 @@ export function UploadPage() {
   const handleFolderSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     const filter = subfolderFilter.trim().toLowerCase();
-    // Group by parent folder from webkitRelativePath
-    const grouped: { file: File; group: string }[] = [];
+    const picked: File[] = [];
     for (const file of files) {
       if (!isValidNeuroimagingFile(file.name)) continue;
       const relPath = (file as any).webkitRelativePath || '';
@@ -225,66 +168,19 @@ export function UploadPage() {
         continue;
       }
 
-      // Use the top-level folder (subject) as group name
-      const group = parts.length >= 2 ? parts[0] : '';
-      grouped.push({ file, group });
+      picked.push(file);
     }
 
-    if (grouped.length === 0) {
+    if (picked.length === 0) {
       const filterMsg = filter ? ` matching subfolder "${subfolderFilter.trim()}"` : '';
       addNotification('warning', `No valid NIfTI or DICOM files found${filterMsg}.`);
       return;
     }
 
     setIsLoading(true);
-    await loadFilesWithGroups(grouped);
+    await loadFiles(picked);
     setIsLoading(false);
   }, [subfolderFilter]);
-
-  // Load TSV/CSV file for group assignments
-  const handleGroupFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const text = await file.text();
-    const lines = text.trim().split('\n');
-    const sep = file.name.endsWith('.tsv') || text.includes('\t') ? '\t' : ',';
-
-    // Parse header
-    const header = lines[0].split(sep).map((h) => h.trim().toLowerCase());
-    const nameCol = header.findIndex((h) => ['filename', 'file', 'name', 'subject', 'participant_id', 'sub'].includes(h));
-    const groupCol = header.findIndex((h) => ['group', 'label', 'class', 'condition', 'diagnosis'].includes(h));
-
-    if (nameCol === -1 || groupCol === -1) {
-      addNotification('error', 'TSV/CSV must have columns for filename (filename/file/name/subject/participant_id) and group (group/label/class/condition/diagnosis).');
-      return;
-    }
-
-    const mappings: Record<string, string> = {};
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(sep).map((c) => c.trim());
-      if (cols[nameCol] && cols[groupCol]) {
-        mappings[cols[nameCol]] = cols[groupCol];
-      }
-    }
-
-    // Apply mappings to existing files
-    const files = dataset?.files || [];
-    let matched = 0;
-    for (const f of files) {
-      // Match by exact name or by substring
-      const matchKey = Object.keys(mappings).find(
-        (key) => f.name === key || f.name.startsWith(key) || f.name.includes(key)
-      );
-      if (matchKey) {
-        updateFile(f.id, { group: mappings[matchKey] });
-        setGroupAssignment((prev) => ({ ...prev, [f.id]: mappings[matchKey] }));
-        matched++;
-      }
-    }
-
-    addNotification('success', `Applied group labels to ${matched}/${files.length} files from ${file.name}`);
-  }, [dataset, updateFile, addNotification]);
 
   const processFiles = async (files: File[]) => {
     setIsLoading(true);
@@ -296,7 +192,7 @@ export function UploadPage() {
       return;
     }
 
-    await loadFilesWithGroups(validFiles.map((f) => ({ file: f, group: '' })));
+    await loadFiles(validFiles);
     setIsLoading(false);
   };
 
@@ -304,15 +200,15 @@ export function UploadPage() {
     cancelRef.current = true;
   }, []);
 
-  const loadFilesWithGroups = async (filesWithGroups: { file: File; group: string }[]) => {
+  const loadFiles = async (toLoad: File[]) => {
     const newFiles: DatasetFile[] = [];
     const startTime = Date.now();
     cancelRef.current = false;
-    setLoadingProgress({ current: 0, total: filesWithGroups.length, fileName: '', startTime });
+    setLoadingProgress({ current: 0, total: toLoad.length, fileName: '', startTime });
 
     // Validate total size before loading — prevent browser OOM
     const MAX_TOTAL_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
-    const totalSize = filesWithGroups.reduce((sum, f) => sum + f.file.size, 0);
+    const totalSize = toLoad.reduce((sum, f) => sum + f.size, 0);
     if (totalSize > MAX_TOTAL_SIZE) {
       const sizeMB = (totalSize / 1024 / 1024).toFixed(0);
       addNotification('error',
@@ -323,13 +219,13 @@ export function UploadPage() {
       // Still allow upload for backend processing — skip NIfTI parsing
     }
 
-    for (let i = 0; i < filesWithGroups.length; i++) {
+    for (let i = 0; i < toLoad.length; i++) {
       if (cancelRef.current) {
-        addNotification('info', `Upload cancelled. ${newFiles.length} of ${filesWithGroups.length} files loaded.`);
+        addNotification('info', `Upload cancelled. ${newFiles.length} of ${toLoad.length} files loaded.`);
         break;
       }
-      const { file, group } = filesWithGroups[i];
-      setLoadingProgress({ current: i + 1, total: filesWithGroups.length, fileName: file.name, startTime });
+      const file = toLoad[i];
+      setLoadingProgress({ current: i + 1, total: toLoad.length, fileName: file.name, startTime });
       // Yield to allow React to re-render the progress bar
       await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -341,7 +237,7 @@ export function UploadPage() {
         size: file.size,
         format,
         loaded: false,
-        group: group || undefined,
+        origin: 'upload',
       };
 
       // Cache the original File object for later upload to backend
@@ -354,10 +250,6 @@ export function UploadPage() {
         }).catch(() => {
           // Silently fail — file will be uploaded on-demand during analysis
         });
-      }
-
-      if (group) {
-        setGroupAssignment((prev) => ({ ...prev, [datasetFile.id]: group }));
       }
 
       // Try to load NIfTI files immediately for preview
@@ -381,79 +273,27 @@ export function UploadPage() {
       newFiles.push(datasetFile);
     }
 
-    setLoadingProgress({ current: filesWithGroups.length, total: filesWithGroups.length, fileName: '', startTime });
+    setLoadingProgress({ current: toLoad.length, total: toLoad.length, fileName: '', startTime });
     addFiles(newFiles);
     const loadedCount = newFiles.filter((f) => f.loaded).length;
     const skippedCount = newFiles.length - loadedCount;
-    const groups = [...new Set(newFiles.map((f) => f.group).filter(Boolean))];
-    const groupMsg = groups.length > 0 ? ` (groups: ${groups.join(', ')})` : '';
     const skippedMsg = skippedCount > 0 ? ` (${skippedCount} too large for preview but available for processing)` : '';
-    addNotification('success', `${newFiles.length} file(s) loaded${groupMsg}${skippedMsg}`);
+    addNotification('success', `${newFiles.length} file(s) loaded${skippedMsg}`);
   };
 
-  // Bulk group operations
-  const applyBulkGroup = () => {
-    if (!bulkGroup.trim()) return;
-    const selectedFiles = dataset?.files.filter((f) => !f.group) || [];
-    for (const f of selectedFiles) {
-      updateFile(f.id, { group: bulkGroup.trim() });
-      setGroupAssignment((prev) => ({ ...prev, [f.id]: bulkGroup.trim() }));
-    }
-    const groupCounts: Record<string, number> = {};
-    (dataset?.files ?? []).forEach((f) => {
-      const g = selectedFiles.some((s) => s.id === f.id) ? bulkGroup.trim() : f.group;
-      if (g) groupCounts[g] = (groupCounts[g] || 0) + 1;
-    });
-    // The backend records file loads itself; group assignment is UI-only, so it
-    // is pushed to the session explicitly or it would vanish from the record.
-    void api.sessionRecordAction({
-      kind: 'groups_assigned',
-      label: 'Groups assigned',
-      params: { groups: groupCounts },
-    }).catch(() => {/* offline: the notebook simply will not list this step */});
-    addNotification('info', `Assigned "${bulkGroup}" to ${selectedFiles.length} ungrouped files`);
-    setBulkGroup('');
-  };
-
-  const autoGroupByPattern = () => {
-    const files = dataset?.files || [];
-    let grouped = 0;
-    for (const f of files) {
-      // Try to extract group from filename patterns like "sub-01_group-control_..." or "control_sub01.nii"
-      const patterns = [
-        /group[-_](\w+)/i,
-        /^(control|patient|healthy|disease|pre|post|baseline|followup)[-_]/i,
-        /[-_](control|patient|healthy|disease|pre|post|baseline|followup)[-_.]/i,
-        /^(sub-\w+)[-_]/i,
-      ];
-      for (const pattern of patterns) {
-        const match = f.name.match(pattern);
-        if (match) {
-          updateFile(f.id, { group: match[1].toLowerCase() });
-          setGroupAssignment((prev) => ({ ...prev, [f.id]: match[1].toLowerCase() }));
-          grouped++;
-          break;
-        }
-      }
-    }
-    addNotification('info', `Auto-grouped ${grouped}/${files.length} files by filename pattern`);
-  };
-
-  const handlePreview = (file: DatasetFile) => {
-    if (file.volume) {
+  const handlePreview = async (file: DatasetFile) => {
+    const volume = await ensureVolume(file.id);
+    if (volume) {
+      setActiveVolume(volume, file.id);
+      setCurrentPage('visualization');
+    } else if (file.volume) {
       setActiveVolume(file.volume, file.id);
       setCurrentPage('visualization');
     }
   };
 
-  const handleGroupChange = (fileId: string, group: string) => {
-    setGroupAssignment((prev) => ({ ...prev, [fileId]: group }));
-    updateFile(fileId, { group });
-  };
-
   const files = dataset?.files || [];
   const hasFiles = files.length > 0;
-  const groups = [...new Set(files.map((f) => f.group).filter(Boolean))];
 
   return (
     <PageLayout
@@ -474,57 +314,71 @@ export function UploadPage() {
         {/* Info Card */}
         <InfoCard
           title="Getting Started"
-          description="Upload your brain imaging data files. You can drag & drop individual files, select an entire folder (subfolders become group labels), or upload a TSV/CSV to assign groups automatically."
-          learnMore="Supported formats: NIfTI (.nii, .nii.gz) and DICOM (.dcm). For group analyses, you can assign groups automatically by: 1) Selecting a folder where each subfolder is a group, 2) Uploading a TSV/CSV with filename-group mappings, 3) Auto-detect from filename patterns, or 4) Manual assignment per file."
+          description="Load your own MRI / fMRI scans (drag & drop files or a whole folder), or start from one of the bundled datasets below. Structural vs functional is detected automatically."
+          learnMore="Supported formats: NIfTI (.nii, .nii.gz) and DICOM (.dcm). Your original files are never modified — every processing step writes a new file."
         />
 
-        {/* Sample Picker (WP1) */}
+        {/* Bundled datasets — real scans, embedded in the app, no network */}
         {backendStatus.connected && (samples.length > 0 || samplesLoading) && (
           <div className="bg-surface-2 rounded-xl border border-line p-4">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-semibold text-ink flex items-center gap-2 text-sm">
-                <Sparkles size={16} className="text-accent" />
-                Try a bundled sample dataset
-                <span className="text-xs font-normal text-ink-muted">— works fully offline</span>
-              </h3>
-              <button
-                onClick={handleFetchRicher}
-                disabled={fetchingRicher}
-                className="flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink border border-line rounded-token px-2 py-1 disabled:opacity-50"
-                title="Optional: fetch a richer multi-subject dataset via nilearn (requires network)"
-              >
-                <DownloadIcon size={12} />
-                {fetchingRicher ? 'Fetching…' : 'Fetch richer dataset'}
-              </button>
-            </div>
+            <h3 className="font-semibold text-ink flex items-center gap-2 text-sm mb-1">
+              <Sparkles size={16} className="text-accent" />
+              Bundled datasets
+              <span className="text-xs font-normal text-ink-muted">— built into Niarb, work offline</span>
+            </h3>
+            <p className="text-xs text-ink-muted mb-3">
+              Real scans of one subject from OpenNeuro ds000003 (public domain): raw versions to
+              practise preprocessing on, cleaned versions to explore, and the MNI152 brain.
+            </p>
             {samplesLoading ? (
-              <p className="text-xs text-ink-muted">Loading samples…</p>
+              <p className="text-xs text-ink-muted">Loading datasets…</p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {samples.map((s) => (
-                  <button
-                    key={s.id}
-                    onClick={() => handleLoadSample(s)}
-                    disabled={loadingSampleId !== null}
-                    className="flex items-start gap-2 px-3 py-2.5 bg-surface border border-line rounded-lg hover:border-accent hover:bg-accent-soft text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <span className="mt-0.5 flex-shrink-0">{sampleIcon(s.modality)}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-medium text-ink truncate">
-                        {s.name}
-                        {loadingSampleId === s.id && <span className="ml-1 text-xs text-ink-muted">(loading…)</span>}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {samples.map((s) => {
+                  const loaded = loadedSampleNames.has(s.name);
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => handleLoadSample(s)}
+                      disabled={loadingSampleId !== null}
+                      className="flex items-start gap-2.5 px-3 py-3 bg-surface border border-line rounded-lg hover:border-accent hover:bg-accent-soft text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <span className="mt-0.5 flex-shrink-0">
+                        {loadingSampleId === s.id ? (
+                          <Loader2 size={18} className="text-accent animate-spin" />
+                        ) : (
+                          sampleIcon(s)
+                        )}
                       </span>
-                      <span className="block text-xs text-ink-muted leading-snug mt-0.5">{s.description}</span>
-                      <span className="inline-block mt-1 text-[10px] uppercase tracking-wide text-ink-muted bg-surface-3 px-1.5 py-0.5 rounded">
-                        {s.modality}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5 text-sm font-medium text-ink">
+                          <span className="truncate">{s.name}</span>
+                          {loaded && <CheckCircle2 size={13} className="text-signal-pos flex-shrink-0" />}
+                        </span>
+                        <span className="block text-xs text-ink-muted leading-snug mt-0.5">{s.description}</span>
+                        <span className="flex flex-wrap gap-1 mt-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                              s.stage === 'raw'
+                                ? 'bg-signal-warn-soft text-signal-warn'
+                                : 'bg-signal-pos-soft text-signal-pos'
+                            }`}
+                          >
+                            {s.stage === 'raw' ? <Wand2 size={10} /> : <CheckCircle2 size={10} />}
+                            {s.stage === 'raw' ? 'not cleaned' : 'cleaned'}
+                          </span>
+                          <span className="text-[10px] uppercase tracking-wide text-ink-muted bg-surface-3 px-1.5 py-0.5 rounded">
+                            {s.modality.startsWith('fmri') ? 'fMRI 4D' : 'structural 3D'}
+                          </span>
+                          <span className="text-[10px] uppercase tracking-wide text-ink-muted bg-surface-3 px-1.5 py-0.5 rounded">
+                            for {s.use_for}
+                          </span>
+                        </span>
                       </span>
-                    </span>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
-            )}
-            {richerStatus && (
-              <p className="text-xs text-ink-muted mt-3 italic">{richerStatus}</p>
             )}
           </div>
         )}
@@ -592,7 +446,7 @@ export function UploadPage() {
                 {isDragging ? 'Drop files or folders here' : 'Drag & drop fMRI / MRI files or folders'}
               </h3>
               <p className="text-ink-muted mb-4">
-                Drop a folder to auto-assign groups from subfolder names
+                Drop single files or a whole BIDS folder
               </p>
               {/* Subfolder filter */}
               <div className="flex items-center justify-center gap-2 mb-3">
@@ -645,60 +499,6 @@ export function UploadPage() {
           )}
         </div>
 
-        {/* Group Assignment Tools */}
-        {hasFiles && (
-          <div className="bg-surface-2 rounded-xl shadow-sm border border-line p-4">
-            <h3 className="font-semibold text-ink mb-3 flex items-center gap-2">
-              <Users size={18} />
-              Group Assignment
-              {groups.length > 0 && (
-                <span className="text-sm font-normal text-ink-muted">
-                  ({groups.length} group{groups.length > 1 ? 's' : ''}: {groups.join(', ')})
-                </span>
-              )}
-            </h3>
-            <div className="flex flex-wrap gap-3">
-              {/* Upload TSV/CSV for group mapping */}
-              <label className="inline-flex items-center gap-2 px-3 py-2 text-sm text-ink bg-surface border border-line rounded-lg hover:bg-surface-3 cursor-pointer transition-colors">
-                <Table size={16} />
-                Load from TSV/CSV
-                <input
-                  type="file"
-                  accept=".tsv,.csv,.txt"
-                  onChange={handleGroupFileUpload}
-                  className="hidden"
-                />
-              </label>
-
-              {/* Auto-detect from filenames */}
-              <button
-                onClick={autoGroupByPattern}
-                className="inline-flex items-center gap-2 px-3 py-2 text-sm text-ink bg-surface border border-line rounded-lg hover:bg-surface-3 transition-colors"
-              >
-                <AlertCircle size={16} />
-                Auto-detect from filenames
-              </button>
-
-              {/* Bulk assign */}
-              <div className="inline-flex items-center gap-1">
-                <input
-                  type="text"
-                  placeholder="Group name..."
-                  value={bulkGroup}
-                  onChange={(e) => setBulkGroup(e.target.value)}
-                  className="w-32 px-2 py-2 text-sm text-ink bg-surface border border-line rounded-l-lg placeholder:text-ink-muted"
-                />
-                <button
-                  onClick={applyBulkGroup}
-                  className="px-3 py-2 text-sm bg-accent-soft text-accent border border-accent rounded-r-lg hover:bg-accent-soft transition-colors"
-                >
-                  Assign to ungrouped
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* File List */}
         {hasFiles && (
           <div className="bg-surface-2 rounded-xl shadow-sm border border-line">
@@ -730,7 +530,12 @@ export function UploadPage() {
                   <div className="flex-1 min-w-0">
                     <p className="font-medium text-ink truncate text-sm">{file.name}</p>
                     <div className="flex items-center gap-3 text-xs text-ink-muted">
-                      <span>{(file.size / 1024 / 1024).toFixed(1)} MB</span>
+                      {file.size > 0 && <span>{(file.size / 1024 / 1024).toFixed(1)} MB</span>}
+                      {file.origin === 'preprocessed' && (
+                        <span className="bg-accent-soft text-accent px-1.5 py-0.5 rounded">
+                          {file.sourceStep ? `output of ${file.sourceStep}` : 'preprocessed'}
+                        </span>
+                      )}
                       <span className="uppercase bg-surface-3 px-1.5 py-0.5 rounded">
                         {file.format}
                       </span>
@@ -739,29 +544,19 @@ export function UploadPage() {
                       )}
                       {file.loaded ? (
                         <span className="text-signal-pos">Loaded</span>
+                      ) : file.serverPath ? (
+                        <span className="text-ink-muted">On backend — opens on demand</span>
                       ) : (
                         <span className="text-signal-warn">Pending</span>
                       )}
                     </div>
                   </div>
 
-                  {/* Group Assignment */}
-                  <div className="flex items-center gap-2">
-                    <label className="text-xs text-ink-muted">Group:</label>
-                    <input
-                      type="text"
-                      placeholder="e.g., control"
-                      value={groupAssignment[file.id] || file.group || ''}
-                      onChange={(e) => handleGroupChange(file.id, e.target.value)}
-                      className="w-28 px-2 py-1 text-sm border border-line rounded focus:ring-2 focus:ring-accent focus:border-transparent"
-                    />
-                  </div>
-
                   {/* Actions */}
                   <div className="flex items-center gap-1">
-                    {file.volume && (
+                    {(file.volume || file.serverPath) && (
                       <button
-                        onClick={() => handlePreview(file)}
+                        onClick={() => void handlePreview(file)}
                         className="p-1.5 text-ink-muted hover:text-accent hover:bg-accent-soft rounded-lg transition-colors"
                         title="Preview in viewer"
                       >

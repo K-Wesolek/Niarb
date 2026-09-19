@@ -11,6 +11,7 @@ import { ResourcesPage } from './components/resources/ResourcesPage';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { useAppStore } from './stores/appStore';
 import { api } from './services/api';
+import { useSessionRestore } from './services/sessionRestore';
 import { applyThemeToDocument } from './theme/applyTheme';
 import { X, ChevronDown, ChevronUp } from 'lucide-react';
 import { StatusBar } from './components/layout/StatusBar';
@@ -29,6 +30,9 @@ function App() {
     addNotification,
     theme,
   } = useAppStore();
+
+  // Rebuild the open scans after a reload / resume from sleep.
+  useSessionRestore();
 
   const hasWarnedRef = useRef(false);
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
@@ -56,7 +60,7 @@ function App() {
           hasWarnedRef.current = true;
           addNotification(
             'warning',
-            'Python backend not detected. Start the backend server for preprocessing and ML analysis. Visualization still works offline.'
+            'Python backend not detected. Start the backend server for preprocessing and analysis.'
           );
         }
       }

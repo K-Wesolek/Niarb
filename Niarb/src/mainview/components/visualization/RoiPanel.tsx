@@ -4,6 +4,7 @@ import { api } from '../../services/api';
 import type { RoiDefinition } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 import { PanelSection } from './PanelSection';
+import { usePersistentState } from '../../stores/uiStateStore';
 import { defaultsForKind, layerNameFor, useOverlayStore } from '../../stores/overlayStore';
 import type { PanelId } from '../../stores/overlayStore';
 
@@ -44,10 +45,10 @@ export function RoiPanel({
   const removeLayer = useOverlayStore((s) => s.removeLayer);
   const layers = useOverlayStore((s) => s.panels[panel]);
 
-  const [radius, setRadius] = useState(6);
+  const [radius, setRadius] = usePersistentState('viz.roi.radius', 6);
   const [manual, setManual] = useState({ x: '', y: '', z: '' });
   const [busy, setBusy] = useState<'sphere' | 'atlas' | null>(null);
-  const [rois, setRois] = useState<RoiDefinition[]>([]);
+  const [rois, setRois] = usePersistentState<RoiDefinition[]>(`viz.roi.list.${panel}.${filePath}`, []);
 
   useEffect(() => {
     setManual({ x: String(crosshair.x), y: String(crosshair.y), z: String(crosshair.z) });

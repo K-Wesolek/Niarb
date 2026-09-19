@@ -24,6 +24,27 @@ export class DenoisingRequestError extends Error {
   }
 }
 
+export interface SampleMeta {
+  id: string;
+  name: string;
+  modality: string;
+  path: string;
+  description: string;
+  /** Real datasets shown on the Setup page; synthetic ones stay for tests. */
+  featured?: boolean;
+  stage?: 'raw' | 'clean' | 'synthetic';
+  use_for?: 'preprocessing' | 'visualization' | 'overlay' | 'testing';
+}
+
+export interface BrainMaskPreview {
+  png: string;
+  brain_fraction: number;
+  brain_volume_ml: number;
+  mask_voxels: number;
+  mask_estimator: string;
+  shape: number[];
+}
+
 const API_BASE = 'http://localhost:8645';
 const WS_BASE = 'ws://localhost:8645';
 
@@ -179,7 +200,7 @@ class BackendAPI {
     file_path?: string;
     file_paths?: string[];
     steps: string[];
-    parameters: Record<string, Record<string, number | string | boolean>>;
+    parameters: Record<string, Record<string, unknown>>;
     output_dir?: string;
     /** Phase 1b: steps the user ticked "run quality check after this step". */
     qc_steps?: string[];
@@ -191,6 +212,33 @@ class BackendAPI {
       timeout: LONG_TIMEOUT,
     });
     if (!res.ok) throw new Error('Preprocessing request failed');
+    return res.json();
+  }
+
+  /** Ask the backend to stop a run. The step already executing finishes (it
+   *  cannot be interrupted mid-computation); every later step is skipped. */
+  async cancelPreprocessing(taskId: string): Promise<{ cancelled: boolean }> {
+    const res = await fetchWithTimeout(`${API_BASE}/preprocessing/cancel/${taskId}`, { method: 'POST' });
+    if (!res.ok) throw new Error('Cancel request failed');
+    return res.json();
+  }
+
+  /** Estimate a brain mask WITHOUT writing anything, so the user can adjust
+   *  it before brain extraction is applied. */
+  async previewBrainMask(body: {
+    file_path: string;
+    parameters: Record<string, number | string | boolean | number[]>;
+  }): Promise<BrainMaskPreview> {
+    const res = await fetchWithTimeout(`${API_BASE}/preprocessing/mask-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      timeout: LONG_TIMEOUT,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || 'Mask preview failed');
+    }
     return res.json();
   }
 
@@ -563,28 +611,14 @@ class BackendAPI {
 
   // ===== Samples (WP1) =====
 
-  async listSamples(): Promise<
-    Array<{ id: string; name: string; modality: string; path: string; description: string }>
-  > {
+  async listSamples(): Promise<SampleMeta[]> {
     const res = await fetchWithTimeout(`${API_BASE}/samples/list`);
     if (!res.ok) throw new Error('Failed to list samples');
     return res.json();
   }
 
-  /**
-   * Load a bundled sample into the backend uploads area.
-   * Mirrors `/upload`: returns `{id, path, format}` for single-file samples or
-   * `{id, format:'group', files, groups}` for the multi-subject group sample.
-   */
-  async loadSample(sampleId: string): Promise<
-    | { id: string; path: string; format: 'nifti' }
-    | {
-        id: string;
-        format: 'group';
-        files: Array<{ id: string; path: string; label: number }>;
-        groups: string[];
-      }
-  > {
+  /** Load a bundled sample into the backend uploads area. Mirrors `/upload`. */
+  async loadSample(sampleId: string): Promise<{ id: string; path: string; format: 'nifti' }> {
     const res = await fetchWithTimeout(`${API_BASE}/samples/load/${encodeURIComponent(sampleId)}`, {
       method: 'POST',
       timeout: LONG_TIMEOUT,
@@ -593,22 +627,12 @@ class BackendAPI {
     return res.json();
   }
 
-  /** OPTIONAL: pull a richer dataset via nilearn. Returns `status:'unavailable'` if offline. */
-  async fetchRicherSamples(nSubjects: number = 5): Promise<{
-    status: 'ok' | 'unavailable';
-    n_subjects?: number;
-    files?: string[];
-    reason?: string;
-    message?: string;
-  }> {
-    const res = await fetchWithTimeout(`${API_BASE}/samples/fetch-richer`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ n_subjects: nSubjects }),
-      timeout: LONG_TIMEOUT,
-    });
-    if (!res.ok) throw new Error('Failed to fetch richer samples');
-    return res.json();
+  /** Download a NIfTI the backend may serve, as raw bytes — used to rebuild
+   *  in-browser volumes after the window was reloaded (e.g. resume from sleep). */
+  async fetchNiftiBuffer(path: string): Promise<ArrayBuffer> {
+    const res = await fetchWithTimeout(this.getFileNiftiUrl(path), { timeout: LONG_TIMEOUT });
+    if (!res.ok) throw new Error(`Could not read ${path} (${res.status})`);
+    return res.arrayBuffer();
   }
 
   // ===== Preprocessing applicability + preview (WP3) =====

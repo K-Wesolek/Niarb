@@ -23,7 +23,7 @@ interface Props {
   volume: NiftiVolume | null;
   files: DatasetFile[];
   onSelectFile: (fileId: string) => void;
-  mode: '2d' | '3d';
+  mode: '2d' | '2d3d';
   sliceAxis?: 'axial' | 'sagittal' | 'coronal' | 'all';
   showCrosshair: boolean;
   crosshair: PanelCrosshair;
@@ -106,11 +106,20 @@ export function ViewerPanel({
             className="min-w-0 flex-1 text-[11px] border border-line rounded px-1 py-0.5 bg-surface text-ink"
           >
             <option value="">— choose a file —</option>
-            {files.map((f) => (
+            {files.filter((f) => f.origin !== 'preprocessed').map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
               </option>
             ))}
+            {files.some((f) => f.origin === 'preprocessed') && (
+              <optgroup label="Preprocessed outputs">
+                {files.filter((f) => f.origin === 'preprocessed').map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         )}
         <span className="ml-auto tabular-nums">
@@ -132,7 +141,7 @@ export function ViewerPanel({
           <NiiVueViewer
             layers={layers}
             fallbackVolume={volume}
-            mode={mode === '3d' ? '3d' : 'multiplanar'}
+            mode={mode}
             sliceAxis={sliceAxis}
             showCrosshair={showCrosshair}
             onCrosshairChange={handleCrosshair}
