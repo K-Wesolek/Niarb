@@ -29,7 +29,11 @@ async function startPythonBackend(): Promise<boolean> {
 		// The backend runs on exactly ONE interpreter: the project venv at
 		// ./.venv (Python 3.10), pinned by backend/requirements.txt.
 		// Keep this in sync with run_backend.sh.
-		const venvPython = new URL("../../.venv/bin/python", import.meta.url).pathname;
+		// NIARB_PYTHON lets a self-contained build point at its own bundled
+		// interpreter; everything else keeps using the project venv.
+		const venvPython =
+			process.env.NIARB_PYTHON ||
+			new URL("../../.venv/bin/python", import.meta.url).pathname;
 		if (!(await Bun.file(venvPython).exists())) {
 			console.error(
 				`Python venv not found at ${venvPython}.\n` +

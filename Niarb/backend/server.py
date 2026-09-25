@@ -139,10 +139,32 @@ for _router_module in (
     app.include_router(_router_module.router)
 
 
+# ===== Bundled UI (AppImage / any self-contained run) =====
+#
+# In the packaged app there is no Vite and no Electrobun: the backend serves the
+# built frontend itself, so browser and API share one origin and one port. The
+# mount is last on purpose -- the API routes above are matched first, and this
+# catch-all only sees what they did not claim.
+_UI_DIR = os.environ.get("NIARB_UI_DIR", "").strip()
+if _UI_DIR:
+    _ui_path = Path(_UI_DIR).expanduser().resolve()
+    if (_ui_path / "index.html").is_file():
+        from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+        app.mount("/", StaticFiles(directory=str(_ui_path), html=True), name="ui")
+        logger.info("Serving bundled UI from %s", _ui_path)
+    else:
+        logger.warning("NIARB_UI_DIR=%s has no index.html -- UI not served", _ui_path)
+
+
 # ===== Run Server =====
 
 if __name__ == "__main__":
     port = int(os.environ.get("NIARB_PORT", "8645"))
+    # Desktop app: loopback only. A packaged build must not put a filesystem-
+    # reading API on the LAN, and binding 0.0.0.0 also trips the firewall
+    # prompt on first launch. NIARB_HOST stays as the deliberate opt-out.
+    host = os.environ.get("NIARB_HOST", "127.0.0.1")
 
     # Add backend directory to Python path
     backend_dir = Path(__file__).parent
@@ -151,7 +173,7 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "server:app",
-        host="0.0.0.0",
+        host=host,
         port=port,
         log_level="info",
         reload=False,

@@ -1,0 +1,201 @@
+#!/bin/bash
+# Niarb — AppImage entrypoint.
+#
+# Everything Niarb needs lives inside this file: its own CPython, every Python
+# dependency (numpy/scipy/nilearn/...), the atlases, the sample datasets and the
+# built UI. Nothing is installed on the host and nothing is downloaded.
+#
+# What it does: start the bundled backend on a free loopback port, wait until it
+# answers /health, then open the bundled Electron window on it. The backend
+# serves the UI itself, so window and API share one origin. --browser loads the
+# same URL in the system browser instead; --no-browser starts neither.
+#
+# The only things written outside the read-only bundle:
+#   ~/niarb-output          work dir (overridable: --data-dir / NIARB_DATA_DIR)
+#   ~/.niarb/atlases        atlas cache (ATLAS_CACHE_DIR)
+#   ~/.cache/niarb          matplotlib config
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${0}")")"
+LIB="$HERE/usr/lib/niarb"
+PY="$HERE/usr/lib/python/bin/python3"
+ELECTRON="$HERE/usr/lib/electron/electron"
+BACKEND="$LIB/backend/server.py"
+UI_DIR="$LIB/ui"
+
+ui_mode=window   # window | browser | none
+run_python=0
+py_args=()
+want_port="${NIARB_PORT:-8645}"
+
+usage() {
+	cat <<EOF
+Niarb — self-contained fMRI/MRI workbench (offline).
+
+  Niarb.AppImage                    start the app in its own window
+  Niarb.AppImage --browser          open in the system browser instead
+  Niarb.AppImage --no-browser       start the backend only, print the URL
+  Niarb.AppImage --port 9000        use a specific port (default: 8645, or the
+                                    first free port if 8645 is taken)
+  Niarb.AppImage --data-dir DIR     work dir for outputs (default: ~/niarb-output)
+  Niarb.AppImage --python ARGS...   run the bundled interpreter (debugging)
+  Niarb.AppImage --version          print versions and exit
+
+Stop it with Ctrl+C in this terminal, or close the terminal.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--browser) ui_mode=browser; shift ;;
+	--no-browser) ui_mode=none; shift ;;
+	--window) ui_mode=window; shift ;;
+	--port) want_port="${2:?--port needs a number}"; shift 2 ;;
+	--data-dir) export NIARB_DATA_DIR="${2:?--data-dir needs a path}"; shift 2 ;;
+	# Deferred on purpose: the interpreter must inherit the same clean
+	# environment the app runs with (see below), otherwise a generated
+	# reproduction script would import the host's numpy instead of ours.
+	--python) shift; run_python=1; py_args=("$@"); break ;;
+	--version)
+		echo "Niarb $(cat "$LIB/VERSION" 2>/dev/null || echo unknown)"
+		exec "$PY" -c 'import sys,numpy,scipy,nibabel,nilearn;print(f"python {sys.version.split()[0]}  numpy {numpy.__version__}  scipy {scipy.__version__}  nibabel {nibabel.__version__}  nilearn {nilearn.__version__}")'
+		;;
+	-h | --help) usage; exit 0 ;;
+	*) echo "Niarb: unknown argument '$1' (try --help)" >&2; exit 2 ;;
+	esac
+done
+
+# ----- environment: the host's Python must not leak in -------------------
+# A stray ~/.local/lib/python3.10/site-packages (or PYTHONPATH, or PYTHONHOME)
+# would shadow the bundled numpy/scipy with an incompatible copy and turn a
+# working app into an import-error report. This is the single most common way a
+# self-contained Python bundle breaks on someone else's machine.
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
+export PYTHONNOUSERSITE=1
+export PYTHONDONTWRITEBYTECODE=1   # the bundle is read-only squashfs
+export PYTHONUNBUFFERED=1
+export MPLBACKEND=Agg
+
+export NIARB_UI_DIR="$UI_DIR"
+# Recorded sessions point their generated scripts at this; the mount path
+# changes every launch, so the scripts read the variable, not a constant.
+export NIARB_BACKEND_DIR="$LIB/backend"
+export NIARB_HOST=127.0.0.1
+export NIARB_APPIMAGE=1
+export NIARB_DATA_DIR="${NIARB_DATA_DIR:-$HOME/niarb-output}"
+export MPLCONFIGDIR="${XDG_CACHE_HOME:-$HOME/.cache}/niarb/matplotlib"
+mkdir -p "$MPLCONFIGDIR" "$NIARB_DATA_DIR"
+
+# Launched from the desktop menu there is no terminal to print to, and a window
+# that dies silently is undebuggable. Keep a log either way.
+if [ ! -t 1 ]; then
+	mkdir -p "$HOME/.niarb/logs"
+	exec > >(tee -a "$HOME/.niarb/logs/appimage.log") 2>&1
+	echo "--- $(date -Is) Niarb AppImage start ---"
+fi
+
+if [ ! -x "$PY" ]; then
+	echo "Niarb: bundled interpreter missing at $PY — the AppImage is incomplete." >&2
+	exit 1
+fi
+
+if [ "$run_python" = "1" ]; then
+	exec "$PY" ${py_args[@]+"${py_args[@]}"}
+fi
+
+# ----- pick a port -------------------------------------------------------
+port="$("$PY" - "$want_port" <<'PY'
+import socket, sys
+
+def free(p: int) -> bool:
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+pref = int(sys.argv[1])
+if free(pref):
+    print(pref)
+else:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    print(s.getsockname()[1])
+    s.close()
+PY
+)"
+if [ "$port" != "$want_port" ]; then
+	echo "Niarb: port $want_port is already in use — starting on $port instead."
+fi
+url="http://127.0.0.1:$port"
+
+# ----- start the backend -------------------------------------------------
+export NIARB_PORT="$port"
+cd "$LIB/backend"
+"$PY" "$BACKEND" &
+backend_pid=$!
+
+cleanup() {
+	trap - EXIT INT TERM
+	kill "$backend_pid" 2>/dev/null || true
+	wait "$backend_pid" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+echo "Niarb: starting backend on $url ..."
+if ! "$PY" - "$url" "$backend_pid" <<'PY'
+import sys, time, urllib.request, os
+
+url, pid = sys.argv[1], int(sys.argv[2])
+deadline = time.time() + 120
+while time.time() < deadline:
+    try:
+        os.kill(pid, 0)          # backend died -> stop waiting for it
+    except OSError:
+        sys.exit(1)
+    try:
+        with urllib.request.urlopen(url + "/health", timeout=2) as r:
+            if r.status == 200:
+                sys.exit(0)
+    except Exception:
+        time.sleep(0.5)
+sys.exit(1)
+PY
+then
+	echo "Niarb: backend did not come up — see the messages above." >&2
+	exit 1
+fi
+
+echo "Niarb: ready at $url  (work dir: $NIARB_DATA_DIR)"
+
+open_in_browser() {
+	if command -v xdg-open >/dev/null 2>&1; then
+		xdg-open "$url" >/dev/null 2>&1 &
+	else
+		"$PY" -m webbrowser -t "$url" >/dev/null 2>&1 &
+	fi
+	echo "Niarb: opened in your browser. Ctrl+C here stops the app."
+}
+
+case "$ui_mode" in
+window)
+	if [ -x "$ELECTRON" ]; then
+		# --no-sandbox: chrome-sandbox has to be setuid root, which nothing
+		# inside a read-only AppImage can be, and Ubuntu 24.04's AppArmor
+		# blocks the unprivileged-user-namespace alternative. The window only
+		# ever loads this machine's own backend over loopback.
+		NIARB_URL="$url" "$ELECTRON" --no-sandbox
+		# The window is the app: closing it stops the backend (EXIT trap).
+		exit 0
+	fi
+	echo "Niarb: bundled window missing — falling back to the browser." >&2
+	open_in_browser
+	;;
+browser) open_in_browser ;;
+none) echo "Niarb: open $url in your browser. Ctrl+C here stops the app." ;;
+esac
+
+wait "$backend_pid"

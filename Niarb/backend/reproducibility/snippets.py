@@ -163,6 +163,14 @@ def preprocess_snippet(input_path: str, params: dict) -> str:
         "# Calls Niarb's own implementation so this reproduces exactly what the",
         "# app ran (backend/pipelines/preprocessing.py), not a copy that drifts.",
         "import pathlib",
+        # The import only resolves once backend/ is on sys.path. The generated
+        # script defines NIARB_BACKEND; run through the app's own interpreter
+        # (`Niarb.AppImage --python script.py`) NIARB_BACKEND_DIR is exported.
+        # Without this guard the snippet is only runnable from inside backend/.
+        "import os as _os, sys as _sys",
+        "_backend = _os.environ.get('NIARB_BACKEND_DIR') or globals().get('NIARB_BACKEND', '')",
+        "if _backend and _backend not in _sys.path:",
+        "    _sys.path.insert(0, _backend)",
         "from pipelines.preprocessing import run_preprocessing_pipeline",
         "",
         f"current = {str(input_path)!r}",

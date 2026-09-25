@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Niarb
+GenericName=fMRI & MRI workbench
+Comment=Offline fMRI/MRI preprocessing, visualisation and analysis
+Exec=AppRun
+Icon=niarb
+Terminal=false
+Categories=Science;MedicalSoftware;Education;
+Keywords=fMRI;MRI;neuroimaging;NIfTI;connectivity;

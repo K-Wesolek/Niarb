@@ -81,3 +81,11 @@ coverage/
 *.orig
 *.rej
 *.bak
+
+# AppImage build output — a ~300 MB single file, never committed.
+# The staging AppDir lands in Niarb/build/, already covered by "build/" above.
+dist-appimage/
+*.AppImage
+
+# Stray runtime droppings
+*.pid

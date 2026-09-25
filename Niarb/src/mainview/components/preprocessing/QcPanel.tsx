@@ -21,8 +21,8 @@ import {
 } from 'lucide-react';
 import { ParamTable } from '../common/ParamTable';
 import type { QcResult } from '../../types';
+import { API_BASE } from '../../services/api';
 
-const API_BASE = 'http://localhost:8645';
 
 export interface QcMeta {
   step: string;

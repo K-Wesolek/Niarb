@@ -45,8 +45,29 @@ export interface BrainMaskPreview {
   shape: number[];
 }
 
-const API_BASE = 'http://localhost:8645';
-const WS_BASE = 'ws://localhost:8645';
+/**
+ * Backend base URL. Three ways this UI gets loaded, one resolution order:
+ *
+ *  1. bundled run (AppImage): the backend serves this page itself and injects
+ *     `window.__NIARB_API_BASE__` into index.html. The port is picked at launch
+ *     (the fixed one may be taken), so it can never be hardcoded here.
+ *  2. Electrobun window (views://) and the Vite dev server: the backend is the
+ *     one run.sh started on the fixed dev port below.
+ */
+declare global {
+  interface Window {
+    __NIARB_API_BASE__?: string;
+  }
+}
+
+function resolveApiBase(): string {
+  const injected = typeof window !== 'undefined' ? window.__NIARB_API_BASE__ : undefined;
+  if (typeof injected === 'string' && injected) return injected.replace(/\/+$/, '');
+  return 'http://localhost:8645';
+}
+
+export const API_BASE = resolveApiBase();
+const WS_BASE = API_BASE.replace(/^http/, 'ws');
 
 const DEFAULT_TIMEOUT = 30_000; // 30s for normal requests
 const LONG_TIMEOUT = 300_000;   // 5min for analysis/preprocessing

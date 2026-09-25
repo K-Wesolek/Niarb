@@ -28,6 +28,50 @@ bun run hmr               # http://localhost:5173
 
 ---
 
+## Single-file build (Linux AppImage)
+
+One file, no installation, no Python on the host, no network:
+
+```bash
+scripts/build_appimage.sh        # -> dist-appimage/Niarb-x86_64.AppImage (~185 MB)
+./dist-appimage/Niarb-x86_64.AppImage
+```
+
+The AppImage starts its own bundled backend on a free loopback port and opens
+its own window on it. The window is a bundled Electron (its own Chromium — the
+host needs no browser, no webview and no GTK/WebKit packages), and the backend
+serves the frontend itself, so window and API share one origin.
+
+```bash
+Niarb-x86_64.AppImage --browser           # system browser instead of the window
+Niarb-x86_64.AppImage --no-browser        # backend only, just print the URL
+Niarb-x86_64.AppImage --port 9000         # fixed port (falls back if taken)
+Niarb-x86_64.AppImage --data-dir ~/work   # work dir (default: ~/niarb-output)
+Niarb-x86_64.AppImage --python script.py  # run a generated reproduction script
+                                          # on the bundled interpreter
+Niarb-x86_64.AppImage --version           # git rev + the versions that shipped
+```
+
+What is inside: a relocatable CPython 3.10 (astral python-build-standalone),
+every pinned dependency from `backend/requirements.txt`, a prebuilt Electron
+for the window, the atlases, the sample datasets and the built UI. The only things it writes are
+`~/niarb-output` (work dir), `~/.niarb/atlases` and `~/.cache/niarb` — the
+bundle itself is read-only squashfs and the repo is never touched.
+
+Closing the window stops the backend. Without a terminal (launched from the
+application menu) the log goes to `~/.niarb/logs/appimage.log`.
+
+Building needs network once (CPython + Electron + appimagetool, cached in
+`~/.cache/niarb-build`); the resulting file never does. Dependencies are copied
+from `./.venv` by default — `--pip` installs them fresh from
+`backend/requirements.txt` instead, `--skip-ui` reuses `dist/`.
+
+macOS and Windows are deliberately out of scope for now: each needs its own
+build host and its own signing/notarisation, and neither is required for the
+Linux-first goal.
+
+---
+
 ## Setup
 
 ### Prerequisites

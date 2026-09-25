@@ -18,7 +18,7 @@ import { InfoCard } from '../common/Tooltip';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { useAppStore } from '../../stores/appStore';
 import { usePersistentState } from '../../stores/uiStateStore';
-import { api } from '../../services/api';
+import { api, API_BASE } from '../../services/api';
 import { getCachedFile } from '../../services/fileCache';
 import { ensureVolume } from '../../services/sessionRestore';
 import type { PreprocessingResult, PreprocessingStep, QcResult } from '../../types';
@@ -397,7 +397,7 @@ export function PreprocessingPage() {
     }
     const dir = outputPath.substring(0, outputPath.lastIndexOf('/'));
     try {
-      const res = await fetch('http://localhost:8645/open-folder', {
+      const res = await fetch(`${API_BASE}/open-folder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: dir }),
@@ -426,7 +426,7 @@ export function PreprocessingPage() {
       return;
     }
     try {
-      const res = await fetch('http://localhost:8645/preprocessing/clear-cache', { method: 'POST' });
+      const res = await fetch(`${API_BASE}/preprocessing/clear-cache`, { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         addNotification('success', `Cleared ${data.deleted_count ?? 0} cached files (${data.freed_mb ?? 0} MB freed).`);

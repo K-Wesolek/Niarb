@@ -1,0 +1,7 @@
+{
+	"name": "niarb",
+	"productName": "Niarb",
+	"version": "1.0.0",
+	"description": "Niarb — offline fMRI/MRI preprocessing, visualisation and analysis",
+	"main": "main.js"
+}
