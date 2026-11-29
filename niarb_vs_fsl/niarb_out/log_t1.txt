@@ -1,0 +1,4 @@
+[t1_bias] 13.6 s -> /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf.nii.gz
+[t1_bet] 17.8 s -> /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet.nii.gz
+[t1_seg] 13.9 s -> /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_seg.nii.gz
+[t1_norm] 27.5 s -> /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm.nii.gz

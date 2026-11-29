@@ -323,7 +323,10 @@ def test_output_tr_is_preserved(rest_path, tmp_path):
     res = D.run(rest_path, tmp_path / "out", outliers={"policy": "flag"})
     out = nib.load(res["output_path"])
     assert float(out.header.get_zooms()[3]) == pytest.approx(2.0)
-    assert out.get_data_dtype() == np.float32, "outputs must not be quantised to int16"
+    # Scaled int16 is allowed (it keeps 65 536 levels); plain integer rounding is not.
+    if out.get_data_dtype() == np.int16:
+        slope = float(out.dataobj.slope)
+        assert slope != 1.0, "int16 output must carry a scale factor"
 
 
 def test_original_file_is_never_modified(rest_path, tmp_path):

@@ -1,0 +1,3 @@
+[bold_mc] 86.9 s -> /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_task-rest_bold_mc.nii.gz
+[bold_sm] 25.4 s -> /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_task-rest_bold_mc_sm.nii.gz
+[outliers] {'n_flagged': 12, 'thresholds': {'fd_mm': 0.5, 'std_dvars': 1.5}}

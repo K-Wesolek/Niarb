@@ -357,6 +357,33 @@ def qc_quality_check(before: str, after: str | None, extras: dict) -> dict:
             "matter. One broad hump means poor tissue contrast.",
         ))
 
+    if is_4d and n_t > 10:
+        try:
+            dv = M.std_dvars(data, mask)
+            plt, fig = F.new_fig(9.0, 5.4)
+            gs_ = fig.add_gridspec(3, 1, height_ratios=[1, 2.4, 0.05])
+            ax_t = fig.add_subplot(gs_[0])
+            ax_t.plot(np.arange(len(dv)), dv, lw=1.2, color=F.ACCENT)
+            ax_t.axhline(1.5, ls="--", lw=1.0, color="#ef4444", label="1.5 (typical limit)")
+            ax_t.set_ylabel("std-DVARS", fontsize=8)
+            ax_t.set_xlim(-0.5, n_t - 0.5)
+            ax_t.grid(True, alpha=0.3)
+            ax_t.legend(fontsize=8, facecolor=F.FACE_COLOR, edgecolor=F.GRID_COLOR,
+                        labelcolor=F.TEXT_COLOR, loc="upper right")
+            ax_c = fig.add_subplot(gs_[1])
+            _carpet_panel(ax_c, fig, img, nib.Nifti1Image(mask.astype(np.uint8), img.affine),
+                          tr_s or 2.0, "raw data — every in-brain voxel over time")
+            fig.tight_layout()
+            plots.append(F.save_fig(
+                fig, "quality_check", "raw_carpet", "Carpet plot of the raw run",
+                "Each row is a voxel, each column a volume. A vertical stripe is a moment "
+                "when the whole brain changed at once, and it lines up with a peak in the "
+                "DVARS trace above — this is the 'before' picture denoising is judged "
+                "against (Power, 2017).",
+            ))
+        except Exception:  # pragma: no cover - a figure must never break the QC
+            pass
+
     signal = float(data[mask].mean()) if mask.any() else 0.0
     noise = float(data[~mask].std()) if (~mask).any() else 0.0
     snr = float(signal / noise) if noise > 0 else 0.0
@@ -442,6 +469,12 @@ def qc_bias_field_correction(before: str, after: str, extras: dict) -> dict:
     pos = mask & (ref_b > 0)
     cv_before = M.cv(ref_b[pos])
     cv_after = M.cv(ref_a[pos])
+    step_m = (extras or {}).get("step_metrics", {}) or {}
+    # The honest uniformity measure is the spread WITHIN a tissue (Vovk et al.,
+    # 2007): white matter should have one brightness everywhere. The whole-brain
+    # CV mixes in grey/white contrast, which correction must NOT remove.
+    if step_m.get("wm_cv_before"):
+        cv_before, cv_after = float(step_m["wm_cv_before"]), float(step_m["wm_cv_after"])
     gain = 100.0 * (1.0 - cv_after / cv_before) if cv_before > 0 else 0.0
 
     plots = []
@@ -449,15 +482,22 @@ def qc_bias_field_correction(before: str, after: str, extras: dict) -> dict:
     field_min = field_max = None
     if field_path and Path(field_path).exists():
         f_img, field = _load(field_path)
-        field_min, field_max = float(field.min()), float(field.max())
+        f_in = field[pos] if field.shape == pos.shape and pos.any() else field.ravel()
+        field_min, field_max = float(np.percentile(f_in, 1)), float(np.percentile(f_in, 99))
         plt, fig = F.new_fig(9.0, 3.4)
         ax = fig.add_subplot(111)
         dev = field - 1.0
+        if dev.shape == pos.shape and pos.any():
+            # Only the brain: outside it the field is an extrapolation nobody uses.
+            dev = np.where(pos, dev, 0.0)
         vmax = float(np.percentile(np.abs(dev[pos]), 99)) if pos.any() else float(np.abs(dev).max())
+        com = np.array(np.nonzero(pos)).mean(1) if pos.any() else np.array(ref_b.shape) / 2
+        cut = (b_img.affine @ np.append(com, 1.0))[:3]
         display = plot_stat_map(
             _to_img(dev, f_img), bg_img=_to_img(ref_b, b_img), figure=fig, axes=ax,
             black_bg=True, annotate=False, cmap="cold_hot", display_mode="ortho",
-            vmax=vmax if vmax > 0 else None, colorbar=True,
+            vmax=vmax if vmax > 0 else None, colorbar=True, threshold=1e-4,
+            cut_coords=tuple(float(c) for c in cut), draw_cross=False,
         )
         ax.set_title("Estimated bias field (deviation from 1.0)",
                      color=F.TEXT_COLOR, fontsize=10)
@@ -494,19 +534,19 @@ def qc_bias_field_correction(before: str, after: str, extras: dict) -> dict:
     }
 
     if gain > 0.5:
-        head = (f"Intensity spread inside the brain fell from {cv_before:.3f} to "
+        head = (f"White-matter intensity spread fell from {cv_before:.3f} to "
                 f"{cv_after:.3f} ({gain:.0f}% more uniform).")
     elif gain >= -0.5:
-        head = (f"Intensity spread inside the brain barely moved ({cv_before:.3f} to "
+        head = (f"White-matter intensity spread barely moved ({cv_before:.3f} to "
                 f"{cv_after:.3f}, {gain:.1f}%) — this image had little smooth shading "
                 "to remove, so the step changed very little.")
     else:
-        head = (f"Intensity spread inside the brain ROSE from {cv_before:.3f} to "
+        head = (f"White-matter intensity spread ROSE from {cv_before:.3f} to "
                 f"{cv_after:.3f} ({-gain:.0f}% worse). The estimated field did not match "
                 "the real shading; try a different sigma or skip this step.")
     if field_min is not None:
-        head += (f" The field map shows the scanner reading up to {field_max:.2f}x too "
-                 f"bright and {field_min:.2f}x too dark.")
+        head += (f" Inside the brain the field runs from {field_min:.2f} to {field_max:.2f} "
+                 f"({field_max / max(field_min, 1e-6):.2f}× range).")
     else:
         head += " No field sidecar was written, so only the histograms can be shown."
 
@@ -527,7 +567,8 @@ def qc_bias_field_correction(before: str, after: str, extras: dict) -> dict:
         "interpretation": head,
         "code": code,
         "package": packages("nilearn", "nibabel", "numpy", "matplotlib"),
-        "references": ["Sled et al. 1998, IEEE TMI 17:87 (N3 bias correction)"],
+        "references": ["Zhang et al. 2001, IEEE TMI 20:45 (FAST)",
+                       "Vovk et al. 2007, IEEE TMI 26:405 (uniformity measures)"],
     }
 
 
@@ -933,7 +974,11 @@ def qc_coregistration(before: str, after: str, extras: dict) -> dict:
         "translation_mm": step_metrics.get("translation_mm"),
         "rotation_deg": step_metrics.get("rotation_deg"),
         "resampled_to_fixed_grid": step_metrics.get("resampled_to_fixed_grid"),
+        "coreg_method": step_metrics.get("coreg_method", "nmi"),
     }
+    for k in ("bbr_cost_before", "bbr_cost_after", "bbr_points"):
+        if k in step_metrics:
+            metrics[k] = step_metrics[k]
     tr_txt = ""
     t = metrics.get("translation_mm")
     r = metrics.get("rotation_deg")
@@ -953,10 +998,11 @@ def qc_coregistration(before: str, after: str, extras: dict) -> dict:
         head = (f"Mutual information with {fixed_label} FELL from {nmi_before:.3f} to "
                 f"{nmi_after:.3f}. The alignment made the match worse; inspect the edge "
                 "overlay before using this output.")
-    interpretation = head + tr_txt + (
-        " Judge it on the edge overlay: mutual information can rise while the brains "
-        "still do not line up."
-    )
+    if "bbr_cost_after" in metrics:
+        head = (f"Grey/white boundary cost fell from {metrics['bbr_cost_before']:.3f} at the "
+                f"scanner's own positions to {metrics['bbr_cost_after']:.3f} (lower is better; "
+                "above 0.6 deserves a look).")
+    interpretation = head + tr_txt + " Judge it on the edge overlay too."
     code = (
         "import numpy as np, nibabel as nib\n"
         "from nilearn.image import resample_to_img\n"
@@ -1256,6 +1302,18 @@ def qc_spatial_smoothing(before: str, after: str, extras: dict) -> dict:
         "edge_energy_drop_pct": round(float(drop), 2),
         "voxel_size_mm": [round(z, 3) for z in zooms],
     }
+    # Forman et al. (1995): measured smoothness before/after vs the expectation
+    # that Gaussian kernels add in quadrature.
+    fw_b = M.estimate_fwhm(b_data, mask, zooms)
+    fw_a = M.estimate_fwhm(a_data, mask, zooms)
+    if fw_b and fw_a and fwhm > 0:
+        expected = float(np.sqrt(fw_b ** 2 + fwhm ** 2))
+        metrics.update({
+            "est_fwhm_before_mm": round(fw_b, 2),
+            "est_fwhm_after_mm": round(fw_a, 2),
+            "expected_fwhm_after_mm": round(expected, 2),
+            "smoothness_ratio": round(fw_a / expected, 3),
+        })
     ratio = fwhm / voxel if voxel > 0 else 0.0
     if drop > 0.5:
         head = (f"A {fwhm:g} mm kernel cut the voxel-to-voxel spread from "
@@ -1282,7 +1340,14 @@ def qc_spatial_smoothing(before: str, after: str, extras: dict) -> dict:
         "a = np.asarray(after.dataobj, dtype=np.float32);  a = a.mean(3) if a.ndim == 4 else a\n"
         "grad = lambda v: np.sqrt(sum(g ** 2 for g in np.gradient(v)))\n"
         "print('edge energy drop %:', 100 * (1 - grad(a).mean() / grad(b).mean()))\n"
+        "# smoothness (Forman 1995): FWHM = dx*sqrt(-2ln2 / ln(1 - var(diff)/(2 var)))\n"
     )
+    if "est_fwhm_after_mm" in metrics:
+        interpretation += (
+            f" Measured smoothness rose from {metrics['est_fwhm_before_mm']:.1f} to "
+            f"{metrics['est_fwhm_after_mm']:.1f} mm; kernels add in quadrature, so "
+            f"{metrics['expected_fwhm_after_mm']:.1f} mm was expected (Forman et al., 1995)."
+        )
     return {
         "plots": plots,
         "metrics": metrics,
@@ -1341,6 +1406,18 @@ def _carpet_panel(ax, fig, img, mask_img, tr, title: str):
     ax.set_title(title, color=F.TEXT_COLOR, fontsize=10)
 
 
+def qc_denoise_confounds(before: str, after: str, extras: dict) -> dict:
+    return qc_denoising(before, after, {**(extras or {}), "stage": "confounds"})
+
+
+def qc_denoise_bandpass(before: str, after: str, extras: dict) -> dict:
+    return qc_denoising(before, after, {**(extras or {}), "stage": "bandpass"})
+
+
+def qc_denoise_scrub(before: str, after: str, extras: dict) -> dict:
+    return qc_denoising(before, after, {**(extras or {}), "stage": "scrub"})
+
+
 def qc_denoising(before: str, after: str, extras: dict) -> dict:
     """Three pictures that answer three questions, plus the numbers behind them.
 
@@ -1379,6 +1456,12 @@ def qc_denoising(before: str, after: str, extras: dict) -> dict:
     flagged_idx = np.where(flagged)[0]
 
     plots = []
+    stage = extras.get("stage")  # None = everything (classic tab)
+    want = {
+        "confounds": ["carpet_before_after", "fc_distribution"],
+        "bandpass": ["power_spectrum", "carpet_before_after"],
+        "scrub": ["outlier_traces", "carpet_before_after", "fc_distribution"],
+    }.get(stage)
 
     # ---- 1. the money plot: one panel per enabled measure
     panels = [
@@ -1495,6 +1578,59 @@ def qc_denoising(before: str, after: str, extras: dict) -> dict:
         "they are discarded rather than modelled.",
     ))
 
+    # ---- 4. FC distribution (Morfini et al., 2023, CONN QC): correlations
+    # between random pairs of in-brain voxels, before vs after. Residual global
+    # noise pushes the whole histogram to the right; over-denoising (e.g. GSR)
+    # centres it below zero.
+    fc = {}
+    rng = np.random.default_rng(0)
+    vox = np.flatnonzero(mask.ravel())
+    if vox.size > 50:
+        pick = rng.choice(vox, size=min(1000, vox.size), replace=False)
+        iu = np.triu_indices(len(pick), k=1)
+
+        def _pair_r(data4):
+            Y = data4.reshape(-1, data4.shape[3])[pick].T.astype(np.float64)
+            Y = Y - Y.mean(0)
+            sd = Y.std(0)
+            keep = sd > 0
+            Y = Y[:, keep] / sd[keep]
+            C = (Y.T @ Y) / Y.shape[0]
+            k = np.triu_indices(C.shape[0], k=1)
+            return C[k]
+
+        r_b = _pair_r(b_data)
+        fc.update(fc_mean_before=round(float(r_b.mean()), 4),
+                  fc_sd_before=round(float(r_b.std()), 4))
+        r_a = None
+        if a_data is not None and a_data.ndim == 4 and tuple(a_data.shape[:3]) == tuple(mask.shape):
+            r_a = _pair_r(a_data)
+            fc.update(fc_mean_after=round(float(r_a.mean()), 4),
+                      fc_sd_after=round(float(r_a.std()), 4))
+        plt, fig = F.new_fig(9.0, 4.0)
+        ax = fig.add_subplot(111)
+        bins = np.linspace(-1, 1, 81)
+        ax.hist(r_b, bins=bins, color=F.ACCENT, alpha=0.55, density=True,
+                label=f"before (mean r = {r_b.mean():.2f})")
+        if r_a is not None:
+            ax.hist(r_a, bins=bins, color=F.ACCENT3, alpha=0.55, density=True,
+                    label=f"after (mean r = {r_a.mean():.2f})")
+        ax.axvline(0, color=F.TEXT_COLOR, lw=0.8, alpha=0.6)
+        ax.set_xlabel("Pearson r between two random in-brain voxels")
+        ax.set_ylabel("density")
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8, facecolor=F.FACE_COLOR, edgecolor=F.GRID_COLOR,
+                  labelcolor=F.TEXT_COLOR)
+        fig.tight_layout()
+        plots.append(F.save_fig(
+            fig, "denoising", "fc_distribution", "Connectivity distribution, before and after",
+            "Correlations between ~500 000 random voxel pairs. Before denoising, shared "
+            "noise (motion, drift, breathing) makes almost every pair correlate, so the "
+            "histogram sits to the right. After good denoising it is centred near zero "
+            "and narrower; a centre clearly below zero warns of over-denoising "
+            "(Morfini et al., 2023).",
+        ))
+
     # ---- metrics
     fd_ok = bool(det.get("fd_available"))
     metrics = {
@@ -1508,9 +1644,11 @@ def qc_denoising(before: str, after: str, extras: dict) -> dict:
         "tr_s": tr,
     }
     for key in ("n_volumes_out", "band_hz", "tr_source", "variance_reduction_pct",
-                "dof_lost", "tsnr_before", "tsnr_after", "n_confound_columns"):
+                "dof_lost", "tsnr_before", "tsnr_after", "n_confound_columns",
+                "tdof_remaining", "clean_minutes", "band_fraction"):
         if key in run_metrics:
             metrics[key] = run_metrics[key]
+    metrics.update(fc)
     if recomputed:
         metrics["source"] = "recomputed_by_qc"
 
@@ -1568,6 +1706,19 @@ def qc_denoising(before: str, after: str, extras: dict) -> dict:
         "from nilearn.plotting import plot_carpet\n"
         f"plot_carpet(img, mask_img=mask, t_r={tr!r})\n"
     )
+    if want:
+        by_name = {pl.get("name"): pl for pl in plots}
+        plots = [by_name[n] for n in want if n in by_name]
+        if stage == "confounds":
+            interpretation = (var_txt.strip() + " " + (
+                f"Mean voxel-to-voxel correlation went from {fc.get('fc_mean_before', 0):.2f} "
+                f"to {fc.get('fc_mean_after', 0):.2f} — shared noise makes every pair "
+                "correlate, so this should move towards zero." if "fc_mean_after" in fc else
+                "")).strip()
+        elif stage == "bandpass":
+            interpretation = band_txt + var_txt
+        else:
+            interpretation = outlier_txt + fd_txt
     return {
         "plots": plots,
         "metrics": metrics,
@@ -1578,5 +1729,7 @@ def qc_denoising(before: str, after: str, extras: dict) -> dict:
             "Power et al. 2012, NeuroImage 59:2142",
             "Power et al. 2014, NeuroImage 84:320",
             "Lindquist et al. 2018, Human Brain Mapping 40:2358",
+            "Morfini et al. 2023, NeuroImage (CONN QC: FC distributions)",
+            "Pruim et al. 2015 / Parkes et al. 2018 (temporal degrees of freedom)",
         ],
     }

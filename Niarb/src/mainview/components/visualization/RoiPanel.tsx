@@ -7,6 +7,7 @@ import { PanelSection } from './PanelSection';
 import { usePersistentState } from '../../stores/uiStateStore';
 import { defaultsForKind, layerNameFor, useOverlayStore } from '../../stores/overlayStore';
 import type { PanelId } from '../../stores/overlayStore';
+import { t } from '../../i18n';
 
 interface Props {
   panel: PanelId;
@@ -73,7 +74,7 @@ export function RoiPanel({
     const y = parseInt(manual.y, 10);
     const z = parseInt(manual.z, 10);
     if ([x, y, z].some((v) => Number.isNaN(v))) {
-      addNotification('warning', 'Enter whole numbers for x, y and z.');
+      addNotification('warning', t('Enter whole numbers for x, y and z.'));
       return;
     }
     setBusy('sphere');
@@ -87,9 +88,9 @@ export function RoiPanel({
       });
       setRois((prev) => [...prev, roi]);
       showAsLayer(roi);
-      addNotification('success', `${roi.name}: ${roi.n_voxels} voxels`);
+      addNotification('success', t('{name}: {n} voxels', { name: roi.name, n: roi.n_voxels }));
     } catch (e) {
-      addNotification('error', e instanceof Error ? e.message : 'ROI could not be built');
+      addNotification('error', e instanceof Error ? e.message : t('ROI could not be built'));
     }
     setBusy(null);
   };
@@ -108,9 +109,9 @@ export function RoiPanel({
       });
       setRois((prev) => [...prev, roi]);
       showAsLayer(roi);
-      addNotification('success', `${roi.name}: ${roi.n_voxels} voxels`);
+      addNotification('success', t('{name}: {n} voxels', { name: roi.name, n: roi.n_voxels }));
     } catch (e) {
-      addNotification('error', e instanceof Error ? e.message : 'ROI could not be built');
+      addNotification('error', e instanceof Error ? e.message : t('ROI could not be built'));
     }
     setBusy(null);
   };
@@ -125,10 +126,10 @@ export function RoiPanel({
   return (
     <PanelSection
       icon={<Target size={14} className="text-accent" />}
-      title="Region of interest"
+      title={t('Region of interest')}
       meta={
         rois.length ? (
-          <span className="text-[10px] text-ink-muted">{rois.length} defined</span>
+          <span className="text-[11px] text-ink-muted">{t('defined: {n}', { n: rois.length })}</span>
         ) : null
       }
       defaultOpen={defaultOpen}
@@ -136,8 +137,8 @@ export function RoiPanel({
       <div className="px-3 py-2.5 space-y-3">
         {/* Circle / sphere around a voxel — typed in, or taken from the crosshair. */}
         <div className="space-y-1.5">
-          <div className="text-[10px] uppercase tracking-wide text-ink-muted">
-            Circle around a voxel
+          <div className="text-[11px] uppercase tracking-wide text-ink-muted">
+            {t('Circle around a voxel')}
           </div>
           <div className="flex items-center gap-1">
             {(['x', 'y', 'z'] as const).map((axis) => (
@@ -151,8 +152,8 @@ export function RoiPanel({
               />
             ))}
           </div>
-          <label className="block text-[10px] text-ink-muted">
-            Radius {radius} mm
+          <label className="block text-[11px] text-ink-muted">
+            {t('Radius {r} mm', { r: radius })}
             <input
               type="range"
               min={2}
@@ -173,27 +174,26 @@ export function RoiPanel({
             ) : (
               <Circle size={12} />
             )}
-            Define sphere ROI
+            {t('Define sphere ROI')}
           </button>
-          <p className="text-[10px] text-ink-muted leading-snug">
-            Drawn on the slice as a circle of this radius; in the volume it is the
-            sphere that circle cuts through, which is what the mask actually contains.
+          <p className="text-[11px] text-ink-muted leading-snug">
+            {t('Drawn on the slice as a circle of this radius; in the volume it is the sphere that circle cuts through, which is what the mask actually contains.')}
           </p>
         </div>
 
         {/* The atlas parcel under the crosshair. */}
         <div className="space-y-1.5 border-t border-line-soft pt-2.5">
-          <div className="text-[10px] uppercase tracking-wide text-ink-muted">
-            Atlas parcel at the crosshair
+          <div className="text-[11px] uppercase tracking-wide text-ink-muted">
+            {t('Atlas parcel at the crosshair')}
           </div>
           {!atlasId && (
-            <p className="text-[10px] text-ink-muted">Apply an atlas to use this.</p>
+            <p className="text-[11px] text-ink-muted">{t('Apply an atlas to use this.')}</p>
           )}
           {atlasId && (
             <>
               <div className="text-xs text-ink truncate">
                 {crosshairParcel?.name || (
-                  <span className="text-ink-muted">outside any labelled region</span>
+                  <span className="text-ink-muted">{t('outside any labelled region')}</span>
                 )}
               </div>
               <button
@@ -206,7 +206,7 @@ export function RoiPanel({
                 ) : (
                   <Target size={12} />
                 )}
-                Define parcel ROI
+                {t('Define parcel ROI')}
               </button>
             </>
           )}
@@ -214,8 +214,8 @@ export function RoiPanel({
 
         {rois.length > 0 && (
           <div className="space-y-1.5 border-t border-line-soft pt-2.5">
-            <div className="text-[10px] uppercase tracking-wide text-ink-muted">
-              Defined in this session
+            <div className="text-[11px] uppercase tracking-wide text-ink-muted">
+              {t('Defined in this session')}
             </div>
             {rois.map((roi) => (
               <div
@@ -224,15 +224,14 @@ export function RoiPanel({
               >
                 <div className="flex-1 min-w-0">
                   <div className="text-ink truncate">{roi.name}</div>
-                  <div className="text-[10px] text-ink-muted">
-                    {roi.n_voxels} voxels · {Math.round(roi.volume_mm3)} mm³ · centre (
-                    {roi.center_mni.map((v) => Math.round(v)).join(', ')}) mm
+                  <div className="text-[11px] text-ink-muted">
+                    {t('{n} voxels · {vol} mm³ · centre ({xyz}) mm', { n: roi.n_voxels, vol: Math.round(roi.volume_mm3), xyz: roi.center_mni.map((v) => Math.round(v)).join(', ') })}
                   </div>
                 </div>
                 <button
                   onClick={() => forget(roi)}
                   className="text-ink-muted hover:text-signal-neg"
-                  title="Remove from this list and from the layer stack (the mask file stays on disk)"
+                  title={t('Remove from this list and from the layer stack (the mask file stays on disk)')}
                 >
                   <Trash2 size={12} />
                 </button>

@@ -6,6 +6,7 @@ import { PanelSection } from './PanelSection';
 import { usePersistentState } from '../../stores/uiStateStore';
 import { defaultsForKind, layerNameFor, useOverlayStore } from '../../stores/overlayStore';
 import type { AtlasLabelEntry, PanelId } from '../../stores/overlayStore';
+import { t, tb } from '../../i18n';
 
 interface AtlasEntry {
   id: string;
@@ -32,7 +33,7 @@ interface Props {
  *
  * The atlas is a normal layer in `overlayStore` — nothing special — so it can
  * be hidden, re-ordered and faded like any other. The only thing that lives
- * here is the segmentation threshold, because it belongs to the atlas source
+ * here is the probability threshold, because it belongs to the atlas source
  * rather than to how the layer is drawn.
  */
 export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
@@ -97,7 +98,7 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
       } catch (err) {
         addNotification(
           'error',
-          err instanceof Error ? err.message : 'Atlas labels could not be loaded.',
+          err instanceof Error ? err.message : t('Atlas labels could not be loaded.'),
         );
         return null;
       } finally {
@@ -179,7 +180,7 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
   return (
     <PanelSection
       icon={<MapIcon size={14} className="text-accent" />}
-      title="Atlas"
+      title={t('Atlas')}
       meta={loading ? <Loader2 size={12} className="animate-spin text-ink-muted" /> : null}
       actions={
         active ? (
@@ -187,7 +188,7 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
             onClick={removeAtlas}
             className="text-xs px-2 py-1 rounded-lg border border-line bg-surface hover:bg-surface-3 text-ink"
           >
-            Remove
+            {t('Remove')}
           </button>
         ) : (
           <button
@@ -195,7 +196,7 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
             disabled={!backendStatus.connected}
             className="text-xs px-2 py-1 rounded-lg border border-accent bg-accent-soft text-accent disabled:opacity-40"
           >
-            Apply
+            {t('Apply')}
           </button>
         )
       }
@@ -204,12 +205,12 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
       <div className="px-3 py-2.5 space-y-2.5">
         {!backendStatus.connected && (
           <p className="text-xs text-signal-neg">
-            Atlases are served by the Python backend. Start it to use them.
+            {t('Atlases need Niarb\'s analysis engine, which is not responding. Close Niarb and open it again.')}
           </p>
         )}
 
         <label className="block text-[11px] text-ink-muted">
-          Parcellation
+          {t('Parcellation')}
           <select
             value={active && atlasLayer?.source.type === 'atlas'
               ? atlasLayer.source.atlasId
@@ -222,20 +223,20 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
           >
             {atlases.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name} ({a.region_count})
+                {tb(a.name)} ({a.region_count})
               </option>
             ))}
-            {atlases.length === 0 && <option value="harvard_oxford">Harvard-Oxford</option>}
+            {atlases.length === 0 && <option value="harvard_oxford">{t('Harvard-Oxford')}</option>}
           </select>
         </label>
         {selectedEntry && (
-          <p className="text-[10px] text-ink-muted leading-snug">{selectedEntry.description}</p>
+          <p className="text-[11px] text-ink-muted leading-snug">{tb(selectedEntry.description)}</p>
         )}
 
         {active && thresholdSupported && threshold != null && (
           <div>
             <label className="block text-[11px] text-ink-muted">
-              Segmentation threshold: {threshold}%
+              {t('Probability threshold: {n}%', { n: threshold })}
               <input
                 type="range"
                 min={1}
@@ -246,44 +247,43 @@ export function AtlasPanel({ panel, crosshairRegion, onAtlasChange }: Props) {
                 className="w-full accent-accent"
               />
             </label>
-            <p className="text-[10px] text-ink-muted leading-snug">
-              A voxel joins a region only where that region's probability reaches this
-              number, so higher means smaller, more confident parcels.
+            <p className="text-[11px] text-ink-muted leading-snug">
+              {t('A voxel joins a region only where that region\'s probability reaches this number, so higher means smaller, more confident parcels.')}
             </p>
             {coverage && (
               <p
-                className={`mt-1 text-[10px] leading-snug rounded border px-1.5 py-1 ${
+                className={`mt-1 text-[11px] leading-snug rounded border px-1.5 py-1 ${
                   coverage.present < coverage.total
                     ? 'border-signal-warn text-signal-warn bg-signal-warn-soft'
                     : 'border-line-soft text-ink-muted bg-surface'
                 }`}
                 title={coverage.missing.join(', ')}
               >
-                {coverage.present} of {coverage.total} regions still have voxels here
+                {t('{n} of {total} regions still have voxels here', { n: coverage.present, total: coverage.total })}
                 {coverage.present < coverage.total &&
-                  ` — ${coverage.total - coverage.present} disappear at this threshold and cannot be in a matrix.`}
+                  t(' — {v} disappear at this threshold and cannot be in a matrix.', { v: coverage.total - coverage.present })}
               </p>
             )}
           </div>
         )}
         {active && !thresholdSupported && thresholdReason && (
-          <p className="text-[10px] text-ink-muted leading-snug">{thresholdReason}</p>
+          <p className="text-[11px] text-ink-muted leading-snug">{tb(thresholdReason)}</p>
         )}
 
         {active && (
           <div className="bg-surface rounded border border-line-soft px-2 py-1.5">
-            <div className="text-[10px] uppercase tracking-wide text-ink-muted">
-              At the crosshair
+            <div className="text-[11px] uppercase tracking-wide text-ink-muted">
+              {t('At the crosshair')}
             </div>
             <div className="text-xs font-medium text-ink break-words">
               {crosshairRegion?.name || (
                 <span className="text-ink-muted font-normal">
-                  outside any labelled region
+                  {t('outside any labelled region')}
                 </span>
               )}
             </div>
-            <div className="text-[10px] text-ink-muted">
-              {labels.length} regions have labels in this atlas
+            <div className="text-[11px] text-ink-muted">
+              {t('regions with labels in this atlas: {n}', { n: labels.length })}
             </div>
           </div>
         )}

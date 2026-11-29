@@ -126,3 +126,39 @@ def edge_energy(vol: np.ndarray, mask: np.ndarray | None = None) -> float:
     if mask is not None and np.asarray(mask).any():
         return float(mag[np.asarray(mask, dtype=bool)].mean())
     return float(mag.mean())
+
+
+def estimate_fwhm(data: np.ndarray, mask: np.ndarray, zooms) -> float | None:
+    """Global smoothness in mm, after Forman et al. (1995) / AFNI's 3dFWHMx (classic).
+
+    For a Gaussian random field, the variance of first differences along an
+    axis relates to the field's FWHM: FWHM = dx * sqrt(-2 ln 2 / ln(1 - var(d) / (2 var))).
+    4D input: each voxel's time series is demeaned and the estimate is made on
+    the residuals (the noise), averaged over volumes — the standard practice.
+    """
+    data = np.asarray(data, dtype=np.float64)
+    mask = np.asarray(mask, dtype=bool)
+    if data.ndim == 4:
+        vols = data - data.mean(axis=3, keepdims=True)
+        step = max(1, vols.shape[3] // 20)
+        frames = [vols[..., t] for t in range(0, vols.shape[3], step)]
+    else:
+        frames = [data - (data[mask].mean() if mask.any() else 0.0)]
+    per_axis = [[], [], []]
+    for v in frames:
+        var = v[mask].var()
+        if var <= 0:
+            continue
+        for ax in range(3):
+            a = np.take(v, range(1, v.shape[ax]), axis=ax)
+            b = np.take(v, range(0, v.shape[ax] - 1), axis=ax)
+            mm = np.take(mask, range(1, mask.shape[ax]), axis=ax) & \
+                np.take(mask, range(0, mask.shape[ax] - 1), axis=ax)
+            if mm.sum() < 50:
+                continue
+            vd = (a - b)[mm].var()
+            r = 1.0 - vd / (2.0 * var)
+            if 0.0 < r < 1.0:
+                per_axis[ax].append(float(zooms[ax]) * np.sqrt(-2.0 * np.log(2.0) / np.log(r)))
+    vals = [np.median(p) for p in per_axis if p]
+    return float(np.mean(vals)) if vals else None

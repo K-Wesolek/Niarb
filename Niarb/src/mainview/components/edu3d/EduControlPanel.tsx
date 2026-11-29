@@ -8,7 +8,8 @@
 import { Eye, Layers, Network, RotateCw, Sparkles } from 'lucide-react';
 import { cssColor, selectionCoverage, type SurfaceLabels } from './surfaceColors';
 import { EDU_ATLASES, networkNote } from './eduAtlasCopy';
-import { CONNECTOME_PROVENANCE, EDU_NETWORKS } from './eduConnectome';
+import { connectomeProvenance, EDU_NETWORKS } from './eduConnectome';
+import { t, tb } from '../../i18n';
 
 export interface EduControlState {
   atlasId: string;
@@ -56,7 +57,7 @@ export function EduControlPanel({
     <div className="space-y-5">
       {/* ===== Atlas ===== */}
       <section className="bg-surface-2 border border-line rounded-xl p-3 space-y-2.5">
-        <SectionTitle icon={Layers}>Parcellation</SectionTitle>
+        <SectionTitle icon={Layers}>{t('Parcellation')}</SectionTitle>
         <select
           value={state.atlasId}
           onChange={(e) => onChange({ atlasId: e.target.value, selection: [] })}
@@ -72,12 +73,12 @@ export function EduControlPanel({
           {EDU_ATLASES.find((a) => a.id === state.atlasId)?.blurb}
         </p>
         {surface && (
-          <p className="text-[10px] text-ink-muted">
-            {surface.n_regions_on_surface} of {surface.lut.length} regions reach this surface ·{' '}
+          <p className="text-[11px] text-ink-muted">
+            {t('{n} of {total} regions reach this surface', { n: surface.n_regions_on_surface, total: surface.lut.length })} ·{' '}
             <span className="text-signal-warn">
-              {surface.unlabelled_pct}% of vertices unlabelled
+              {t('{pct}% of vertices unlabelled', { pct: surface.unlabelled_pct })}
             </span>{' '}
-            (medial wall and subcortex — drawn grey, never guessed).
+            {t('(medial wall and subcortex — drawn grey, never guessed).')}
           </p>
         )}
       </section>
@@ -87,34 +88,33 @@ export function EduControlPanel({
         <div className="flex items-center justify-between">
           <SectionTitle icon={Network}>
             {EDU_ATLASES.find((a) => a.id === state.atlasId)?.kind === 'networks'
-              ? 'Networks'
-              : 'Regions'}
+              ? t('Networks')
+              : t('Regions')}
           </SectionTitle>
           {nSelected > 0 && (
             <button
               onClick={() => onChange({ selection: [] })}
               className="text-[11px] text-accent-text hover:underline"
             >
-              Show all
+              {t('Show all')}
             </button>
           )}
         </div>
 
         <p className="text-[11px] text-ink-muted leading-snug">
           {nSelected === 0 ? (
-            <>Click one to light it up on the brain — everything else dims.</>
+            <>{t('Click one to light it up on the brain — everything else dims.')}</>
           ) : (
             <>
               <span className="text-ink font-medium">
-                {nSelected} selected · {coverage.pct.toFixed(1)}% of the sampled surface
+                {t('selected: {n} · {pct}% of the sampled surface', { n: nSelected, pct: coverage.pct.toFixed(1) })}
               </span>{' '}
-              ({coverage.nSelected.toLocaleString()} of {coverage.nVertices.toLocaleString()}{' '}
-              vertices)
+              ({t('{n} of {total} vertices', { n: coverage.nSelected.toLocaleString(), total: coverage.nVertices.toLocaleString() })})
             </>
           )}
         </p>
 
-        {surfaceLoading && <p className="text-[11px] text-ink-muted">Sampling the atlas onto the surface…</p>}
+        {surfaceLoading && <p className="text-[11px] text-ink-muted">{t('Sampling the atlas onto the surface…')}</p>}
 
         <div className="max-h-64 overflow-y-auto -mx-1 px-1 space-y-1">
           {(surface?.lut ?? []).map((entry) => {
@@ -128,12 +128,12 @@ export function EduControlPanel({
                 disabled={!onSurface}
                 title={
                   onSurface
-                    ? networkNote(entry.name) ?? entry.name
-                    : `${entry.name} does not reach the cortical surface (subcortical, or too small at this sampling).`
+                    ? networkNote(entry.name) ?? tb(entry.name)
+                    : t('{name} does not reach the cortical surface (subcortical, or too small at this sampling).', { name: tb(entry.name) })
                 }
                 className={`w-full flex items-center gap-2 px-2 py-1 rounded-lg text-left text-[11px] transition-colors ${
                   active
-                    ? 'bg-accent text-white'
+                    ? 'bg-accent text-on-accent'
                     : onSurface
                     ? 'text-ink hover:bg-surface-3'
                     : 'text-ink-muted opacity-45 cursor-not-allowed'
@@ -143,19 +143,19 @@ export function EduControlPanel({
                   className="w-3 h-3 rounded-sm flex-shrink-0 border border-black/20"
                   style={{ background: cssColor(entry.color) }}
                 />
-                <span className="truncate">{entry.name}</span>
+                <span className="truncate">{tb(entry.name)}</span>
               </button>
             );
           })}
           {!surfaceLoading && !surface && (
-            <p className="text-[11px] text-ink-muted">No parcellation loaded.</p>
+            <p className="text-[11px] text-ink-muted">{t('No parcellation loaded.')}</p>
           )}
         </div>
       </section>
 
-      {/* ===== Canonical wiring ===== */}
+      {/* ===== Typical network connections ===== */}
       <section className="bg-surface-2 border border-line rounded-xl p-3 space-y-2.5">
-        <SectionTitle icon={Sparkles}>Canonical wiring</SectionTitle>
+        <SectionTitle icon={Sparkles}>{t('Typical network connections')}</SectionTitle>
         <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
           <input
             type="checkbox"
@@ -163,7 +163,7 @@ export function EduControlPanel({
             onChange={(e) => onChange({ showConnectome: e.target.checked })}
             className="w-3.5 h-3.5 rounded"
           />
-          Draw the textbook network diagram
+          {t('Draw the connections described in the literature')}
         </label>
 
         {state.showConnectome && (
@@ -176,8 +176,8 @@ export function EduControlPanel({
                     key={n.id}
                     onClick={() => onToggleNetwork(n.id)}
                     aria-pressed={active}
-                    className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] transition-colors ${
-                      active ? 'bg-accent text-white' : 'bg-surface-3 text-ink hover:bg-surface'
+                    className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] transition-colors ${
+                      active ? 'bg-accent text-on-accent' : 'bg-surface-3 text-ink hover:bg-surface'
                     }`}
                   >
                     <span
@@ -191,7 +191,7 @@ export function EduControlPanel({
             </div>
             <div>
               <label className="text-[11px] text-ink-muted flex items-center justify-between">
-                <span>Hide links below</span>
+                <span>{t('Hide links below')}</span>
                 <span className="font-mono text-ink">{state.edgeThreshold.toFixed(2)}</span>
               </label>
               <input
@@ -204,8 +204,8 @@ export function EduControlPanel({
                 className="w-full accent-accent"
               />
             </div>
-            <p className="text-[10px] leading-snug text-signal-warn bg-signal-warn/10 border border-signal-warn/30 rounded-lg p-2">
-              {CONNECTOME_PROVENANCE}
+            <p className="text-[11px] leading-snug text-signal-warn bg-signal-warn/10 border border-signal-warn/30 rounded-lg p-2">
+              {connectomeProvenance()}
             </p>
           </>
         )}
@@ -213,10 +213,10 @@ export function EduControlPanel({
 
       {/* ===== Display ===== */}
       <section className="bg-surface-2 border border-line rounded-xl p-3 space-y-2.5">
-        <SectionTitle icon={Eye}>Display</SectionTitle>
+        <SectionTitle icon={Eye}>{t('Display')}</SectionTitle>
         <div>
           <label className="text-[11px] text-ink-muted flex items-center justify-between">
-            <span>Surface opacity</span>
+            <span>{t('Surface opacity')}</span>
             <span className="font-mono text-ink">{Math.round(state.opacity * 100)}%</span>
           </label>
           <input
@@ -227,8 +227,8 @@ export function EduControlPanel({
             onChange={(e) => onChange({ opacity: parseInt(e.target.value, 10) / 100 })}
             className="w-full accent-accent"
           />
-          <p className="text-[10px] text-ink-muted">
-            Turn it down to see the wiring and the parcel centres inside the brain.
+          <p className="text-[11px] text-ink-muted">
+            {t('Turn it down to see the wiring and the parcel centres inside the brain.')}
           </p>
         </div>
         <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
@@ -238,7 +238,7 @@ export function EduControlPanel({
             onChange={(e) => onChange({ showParcelNodes: e.target.checked })}
             className="w-3.5 h-3.5 rounded"
           />
-          Parcel centres (measured from the atlas)
+          {t('Parcel centres (measured from the atlas)')}
         </label>
         <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
           <input
@@ -248,7 +248,7 @@ export function EduControlPanel({
             className="w-3.5 h-3.5 rounded"
           />
           <RotateCw size={13} className="text-ink-muted" />
-          Rotate automatically
+          {t('Rotate automatically')}
         </label>
       </section>
     </div>

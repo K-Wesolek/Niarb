@@ -1,5 +1,6 @@
 import { ArrowDownToLine, FileInput, FolderOpen, GitBranch } from 'lucide-react';
 import type { DatasetFile } from '../../types';
+import { t } from '../../i18n';
 
 interface Props {
   files: DatasetFile[];
@@ -50,7 +51,7 @@ export function InputPanel({
       {/* Input file */}
       <div className="space-y-1.5">
         <label htmlFor="prep-input" className="flex items-center gap-1.5 text-sm font-medium text-ink">
-          <FileInput size={15} className="text-accent" /> Input file
+          <FileInput size={15} className="text-accent" /> {t('Input file')}
         </label>
         {files.length > 0 ? (
           <select
@@ -61,9 +62,9 @@ export function InputPanel({
             className="w-full px-3 py-2 text-sm border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-accent"
           >
             {batchFiles.length > 1 && (
-              <option value="__all__">All loaded scans — batch ({batchFiles.length})</option>
+              <option value="__all__">{t('All loaded scans — batch ({n})', { n: batchFiles.length })}</option>
             )}
-            <optgroup label="Loaded scans">
+            <optgroup label={t('Loaded scans')}>
               {scans.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
@@ -72,7 +73,7 @@ export function InputPanel({
               ))}
             </optgroup>
             {outputs.length > 0 && (
-              <optgroup label="Preprocessed outputs (this session)">
+              <optgroup label={t('Preprocessed outputs (this session)')}>
                 {outputs.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.name}
@@ -83,15 +84,15 @@ export function InputPanel({
             )}
           </select>
         ) : (
-          <p className="text-sm text-ink-muted">No files loaded yet — load a scan on the Setup page.</p>
+          <p className="text-sm text-ink-muted">{t('No files loaded yet — load a scan on the Setup page.')}</p>
         )}
         {!batchMode && current?.origin === 'preprocessed' && (
           <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
             <GitBranch size={12} className="text-accent" />
-            Output of <strong className="text-ink">{current.sourceStep}</strong>
+            {t('Output of')}{' '}<strong className="text-ink">{current.sourceStep}</strong>
             {parent && (
               <>
-                {' '}run on <span className="text-ink">{parent.name}</span>
+                {' '}{t('run on')}{' '}<span className="text-ink">{parent.name}</span>
               </>
             )}
           </p>
@@ -101,8 +102,8 @@ export function InputPanel({
       {/* Output folder */}
       <div className="space-y-1.5">
         <label htmlFor="output-dir" className="text-xs font-medium text-ink">
-          Output folder{' '}
-          <span className="font-normal text-ink-muted">(optional — empty = Niarb's managed folder)</span>
+          {t('Output folder')}{' '}
+          <span className="font-normal text-ink-muted">{t('(optional — empty = Niarb\'s managed folder)')}</span>
         </label>
         <div className="flex gap-2">
           <input
@@ -110,7 +111,7 @@ export function InputPanel({
             type="text"
             value={outputDir}
             onChange={(e) => onOutputDir(e.target.value)}
-            placeholder="/absolute/path/to/save/preprocessed/files"
+            placeholder={t('/absolute/path/to/save/preprocessed/files')}
             spellCheck={false}
             disabled={disabled}
             className="flex-1 px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink font-mono placeholder:text-ink-muted focus:outline-none focus:border-accent"
@@ -121,7 +122,7 @@ export function InputPanel({
             disabled={disabled}
             className="flex items-center gap-1.5 px-3 py-2 bg-surface border border-line text-ink rounded-lg hover:bg-surface-3 transition-colors text-sm font-medium whitespace-nowrap disabled:opacity-50"
           >
-            <FolderOpen size={15} /> Choose…
+            <FolderOpen size={15} /> {t('Choose…')}
           </button>
         </div>
       </div>
@@ -142,14 +143,14 @@ export function InputPanel({
         <span className="flex-1">
           <span className="flex items-center gap-1.5 text-sm font-medium text-ink">
             <ArrowDownToLine size={14} className="text-accent" />
-            Feed the output into the next preprocessing stages
+            {t('Feed the output into the next preprocessing stages')}
           </span>
           <span className="block text-xs text-ink-muted leading-relaxed mt-0.5">
             {batchMode
-              ? 'Not available in batch mode — each file keeps its own chain.'
+              ? t('Not available in batch mode — each file keeps its own chain.')
               : feedOutput
-                ? 'After a run, the newest output becomes the input file — e.g. run brain extraction, and denoising will start from the brain-extracted scan.'
-                : 'The input stays as it is after a run. Outputs are still added to the list above, so you can pick any of them yourself.'}
+                ? t('After a run, the newest output becomes the input file — e.g. run brain extraction, and denoising will start from the brain-extracted scan.')
+                : t('The input stays as it is after a run. Outputs are still added to the list above, so you can pick any of them yourself.')}
           </span>
         </span>
       </label>

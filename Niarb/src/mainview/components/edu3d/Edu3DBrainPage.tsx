@@ -12,6 +12,7 @@
  * volume onto the bundled fsaverage5 surface. Nothing here reaches the network.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ENGINE_DOWN_MESSAGE } from '../../services/engine';
 import { AlertTriangle, Brain, Loader2 } from 'lucide-react';
 import { PageLayout } from '../layout/PageLayout';
 import { api } from '../../services/api';
@@ -20,8 +21,9 @@ import { EduBrainScene, type MeshGeometryData } from './EduBrainScene';
 import { EduControlPanel, type EduControlState } from './EduControlPanel';
 import { EduInfoPanel } from './EduInfoPanel';
 import { toggleSelection } from './surfaceColors';
-import { CONNECTOME_PROVENANCE, type EduHub, type EduNetwork } from './eduConnectome';
+import { connectomeProvenance, type EduHub, type EduNetwork } from './eduConnectome';
 import { usePersistentState } from '../../stores/uiStateStore';
+import { t, tb } from '../../i18n';
 
 /** The geometry never changes, so it survives page switches. */
 let cachedMesh: MeshGeometryData | null = null;
@@ -60,7 +62,7 @@ export function Edu3DBrainPage() {
       try {
         const data = await api.getBrainMesh();
         if (cancelled) return;
-        if (!data.vertices.length) throw new Error('the backend returned an empty mesh');
+        if (!data.vertices.length) throw new Error(t('the analysis engine returned an empty mesh'));
         const built: MeshGeometryData = {
           positions: new Float32Array(data.vertices),
           faces: new Uint32Array(data.faces),
@@ -71,9 +73,7 @@ export function Edu3DBrainPage() {
       } catch {
         if (!cancelled) {
           setMeshError(
-            'Could not load the cortical surface. The Niarb backend must be running ' +
-              '(./run_backend.sh on port 8645). Nothing is fetched from the internet — ' +
-              'the mesh ships with the app.',
+            `${t('Could not load the cortical surface.')} ${t(ENGINE_DOWN_MESSAGE)} ${t('Nothing is fetched from the internet — the mesh ships with Niarb.')}`,
           );
         }
       }
@@ -137,12 +137,12 @@ export function Edu3DBrainPage() {
 
   return (
     <PageLayout
-      title="Edu 3D Brain"
-      subtitle="An educational cortex — networks and regions you can click. No data, no analysis, nothing recorded."
+      title={t('Edu 3D Brain')}
+      subtitle={t('An educational cortex — networks and regions you can click. No data, no analysis, nothing recorded.')}
     >
       <div className="grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_300px] gap-5 h-full">
         {/* Controls */}
-        <div className="order-2 xl:order-1 overflow-y-auto">
+        <div data-tour="edu-controls" className="order-2 xl:order-1 overflow-y-auto">
           <EduControlPanel
             state={state}
             surface={surface}
@@ -167,7 +167,7 @@ export function Edu3DBrainPage() {
               <div className="absolute inset-0 flex items-center justify-center">
                 <div className="text-center">
                   <Loader2 size={26} className="animate-spin text-accent mx-auto mb-3" />
-                  <p className="text-sm text-ink-muted">Loading the bundled fsaverage5 cortex…</p>
+                  <p className="text-sm text-ink-muted">{t('Loading the bundled fsaverage5 cortex…')}</p>
                 </div>
               </div>
             ) : (
@@ -185,10 +185,10 @@ export function Edu3DBrainPage() {
                   onPick={onPick}
                   onHoverHub={setHoveredHub}
                 />
-                <div className="absolute bottom-2 left-2 flex items-center gap-2 rounded-lg bg-viewer-overlay px-2 py-1 text-[10px] text-viewer-text-muted">
+                <div className="absolute bottom-2 left-2 flex items-center gap-2 rounded-lg bg-viewer-overlay px-2 py-1 text-[11px] text-viewer-text-muted">
                   <Brain size={11} />
-                  {mesh.nVertices.toLocaleString()} vertices · fsaverage5 pial
-                  {surface ? ` · ${surface.atlas_name}` : ''}
+                  {t('{n} vertices · fsaverage5 pial', { n: mesh.nVertices.toLocaleString() })}
+                  {surface ? ` · ${tb(surface.atlas_name)}` : ''}
                 </div>
                 {surfaceError && (
                   <div className="absolute top-2 left-2 right-2 rounded-lg bg-signal-neg/90 px-3 py-2 text-[11px] text-white">
@@ -202,14 +202,11 @@ export function Edu3DBrainPage() {
           {/* Honesty strip — always visible, never behind a toggle. */}
           <div className="rounded-xl border border-line bg-surface-2 px-3 py-2 space-y-1">
             <p className="text-[11px] leading-snug text-ink-muted">
-              <span className="font-medium text-ink">This is not your scan. </span>
-              The surface is fsaverage5 (FreeSurfer&rsquo;s average brain, ~10&nbsp;000 vertices per
-              hemisphere). Atlas colours are sampled from the MNI volume onto that surface, and
-              fsaverage (MNI305) and MNI152 differ by a small affine, so parcel borders here are
-              approximate — use the Visualize tab when you need the exact voxel.
+              <span className="font-medium text-ink">{t('This is not your scan.')}{' '}</span>
+              {t('The surface is fsaverage5 (FreeSurfer’s average brain, ~10 000 vertices per hemisphere). Atlas colours are sampled from the MNI volume onto that surface, and fsaverage (MNI305) and MNI152 differ by a small affine, so parcel borders here are approximate — use the Visualize tab when you need the exact voxel.')}
             </p>
             {state.showConnectome && (
-              <p className="text-[11px] leading-snug text-signal-warn">{CONNECTOME_PROVENANCE}</p>
+              <p className="text-[11px] leading-snug text-signal-warn">{connectomeProvenance()}</p>
             )}
           </div>
         </div>

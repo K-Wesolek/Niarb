@@ -3,6 +3,7 @@
  * Parses NIfTI-1 and NIfTI-2 files in the browser using nifti-reader-js
  */
 import * as nifti from 'nifti-reader-js';
+import { t as tr } from '../i18n';
 import type { NiftiVolume, NiftiHeader } from '../types';
 
 export async function loadNiftiFile(file: File): Promise<NiftiVolume> {
@@ -15,16 +16,16 @@ export function parseNiftiBuffer(buffer: ArrayBuffer): NiftiVolume {
 
   // Decompress if needed
   if (nifti.isCompressed(data)) {
-    data = nifti.decompress(data);
+    data = nifti.decompress(data) as ArrayBuffer;
   }
 
   if (!nifti.isNIFTI(data)) {
-    throw new Error('Not a valid NIfTI file');
+    throw new Error(tr('Not a valid NIfTI file'));
   }
 
   const header = nifti.readHeader(data);
   if (!header) {
-    throw new Error('Failed to read NIfTI header');
+    throw new Error(tr('Failed to read NIfTI header'));
   }
 
   const imageData = nifti.readImage(header, data);

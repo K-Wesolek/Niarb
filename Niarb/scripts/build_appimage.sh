@@ -15,7 +15,7 @@
 #                         host needs no browser and no webview)
 #   usr/lib/niarb/backend the FastAPI backend + atlases + sample datasets
 #   usr/lib/niarb/ui      the Vite-built frontend, served by the backend itself
-#   AppRun                launcher: free port -> backend -> window
+#   AppRun                launcher: free port -> window (which starts the engine)
 #
 # Nothing here touches ./.venv, ./build or the dev workflow; the AppDir is
 # staged in build/appimage/ and the finished file lands in dist-appimage/.

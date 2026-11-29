@@ -23,6 +23,7 @@ import numpy as np
 from scipy import ndimage
 
 __all__ = [
+    "realignment_mask",
     "rigid_matrix",
     "params_to_matrix",
     "world_transform",
@@ -91,14 +92,44 @@ def world_transform(affine: np.ndarray, p, center_vox) -> np.ndarray:
     return T @ rigid_matrix(p) @ Ti
 
 
-def resample_rigid(vol, affine, p, center_vox, order: int = 1) -> np.ndarray:
-    """Resample ``vol`` under the rigid world transform described by ``p``."""
+def resample_rigid(vol, affine, p, center_vox, order: int = 1,
+                   mode: str = "constant") -> np.ndarray:
+    """Resample ``vol`` under the rigid world transform described by ``p``.
+
+    ``mode="nearest"`` repeats the edge voxel instead of padding with zeros.
+    Realignment needs that: EPI runs often have brain in the first and last
+    slice, and zero padding there would both bias the motion estimate and put
+    artificial drop-outs into the time series.
+    """
     W = world_transform(affine, p, center_vox)
     v2v = np.linalg.inv(affine) @ np.linalg.inv(W) @ affine
     return ndimage.affine_transform(
         vol, v2v[:3, :3], offset=v2v[:3, 3], order=order,
-        mode="constant", cval=0.0,
+        mode=mode, cval=0.0,
     )
+
+
+def realignment_mask(ref: np.ndarray, margin: int = 1) -> np.ndarray:
+    """Voxels that carry head-motion information in an EPI reference.
+
+    The head (largest connected component above a quarter of the robust
+    maximum, holes filled, grown by one voxel so the brain edge — where the
+    gradients are — is inside), minus a thin border of the field of view.
+    EPI background is low-level noise and ghosting, not zero; including it
+    makes the rotation estimates follow noise.
+    """
+    ref = np.asarray(ref, dtype=np.float64)
+    hi = np.percentile(ref[np.isfinite(ref)], 98)
+    mask = ndimage.binary_fill_holes(ref > 0.25 * hi)
+    lab, n = ndimage.label(mask)
+    if n > 1:
+        mask = lab == (int(np.argmax(np.bincount(lab.ravel())[1:])) + 1)
+    mask = ndimage.binary_dilation(mask, iterations=1)
+    if margin > 0:
+        inner = np.zeros(ref.shape, dtype=bool)
+        inner[tuple(slice(margin, max(margin + 1, n_ - margin)) for n_ in ref.shape)] = True
+        mask &= inner
+    return mask
 
 
 def build_design(ref, affine, mask, center_vox):
@@ -130,12 +161,18 @@ def build_design(ref, affine, mask, center_vox):
 
 
 def estimate_rigid6(ref, vol, affine, mask, center_vox, design,
-                    n_iter: int = 10, tol: float = 1e-4) -> np.ndarray:
-    """Estimate the 6 rigid parameters mapping ``vol`` onto ``ref``."""
+                    n_iter: int = 30, tol: float = 1e-5) -> np.ndarray:
+    """Estimate the 6 rigid parameters mapping ``vol`` onto ``ref``.
+
+    The residual is sampled with edge replication (``mode="nearest"``): zero
+    padding at the field-of-view border used to dominate the residual on runs
+    with few slices and biased every volume's estimate — the motion traces
+    were mostly estimation noise (mean FD 0.54 mm where mcflirt finds 0.23 mm).
+    """
     _, P = design
     p = np.zeros(6)
     for _ in range(int(n_iter)):
-        r = (resample_rigid(vol, affine, p, center_vox, order=1) - ref)[mask]
+        r = (resample_rigid(vol, affine, p, center_vox, order=1, mode="nearest") - ref)[mask]
         d = P @ r
         p = p + d  # PLUS — the opposite sign diverges.
         if np.max(np.abs(d[:3])) < tol and np.max(np.abs(d[3:])) < tol / 50.0:

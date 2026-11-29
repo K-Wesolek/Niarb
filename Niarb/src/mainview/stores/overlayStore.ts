@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { N_ } from '../i18n';
 import { persist } from 'zustand/middleware';
 import { api } from '../services/api';
 
@@ -263,13 +264,13 @@ export function visibleLayers(layers: OverlayLayer[]): OverlayLayer[] {
 
 /** Human-readable badge for a layer kind. */
 export const KIND_LABEL: Record<LayerKind, string> = {
-  base: 'base',
-  preprocessed: 'preproc',
-  mask: 'mask',
-  segmentation: 'seg',
-  statmap: 'stat map',
-  atlas: 'atlas',
-  template: 'template',
+  base: N_('base'),
+  preprocessed: N_('preproc'),
+  mask: N_('mask'),
+  segmentation: N_('seg'),
+  statmap: N_('stat map'),
+  atlas: N_('atlas'),
+  template: N_('template'),
 };
 
 /** Sensible defaults per kind, so "add layer" never needs six questions. */

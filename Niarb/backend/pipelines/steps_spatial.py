@@ -37,16 +37,91 @@ def _cv(values: np.ndarray) -> float:
 
 # ===== 2.2 bias field correction =====
 
+def _gmm1d(x: np.ndarray, k: int = 3, n_iter: int = 30):
+    """Three-class Gaussian mixture on log intensities (CSF / GM / WM on a T1)."""
+    x = np.asarray(x, dtype=np.float64)
+    mu = np.percentile(x, [20, 50, 85]).astype(np.float64)[:k]
+    sd = np.full(k, max(x.std() / k, 1e-3))
+    w = np.full(k, 1.0 / k)
+    r = None
+    for _ in range(n_iter):
+        ll = np.stack([w[c] * np.exp(-0.5 * ((x - mu[c]) / sd[c]) ** 2) / sd[c]
+                       for c in range(k)]) + 1e-300
+        r = ll / ll.sum(0)
+        n = r.sum(1) + 1e-12
+        mu = (r * x).sum(1) / n
+        sd = np.sqrt((r * (x - mu[:, None]) ** 2).sum(1) / n) + 1e-6
+        w = n / n.sum()
+    order = np.argsort(mu)
+    return mu[order], sd[order], w[order], r[order]
+
+
+def estimate_bias_field(ref: np.ndarray, mask: np.ndarray, zooms, sigma_mm: float = 25.0,
+                        step_mm: float = 3.0, n_iter: int = 6) -> np.ndarray:
+    """Multiplicative bias field by alternating tissue classification and smoothing.
+
+    The principle of FAST (Zhang et al., 2001) and of Wells et al. (1996):
+    the log image is "tissue class mean + smooth bias + noise". Each iteration
+    (1) fits a three-class mixture to the bias-corrected log intensities,
+    (2) takes the residual = log intensity − expected class mean, so the
+    anatomy's own contrast is REMOVED before smoothing, and (3) smooths that
+    residual with a Gaussian (normalised convolution inside the mask, weighted
+    by how certain the classification is). Smoothing the raw image instead
+    — the old method — lets grey/white contrast leak into the field.
+
+    Estimated on a ~3 mm sub-grid (the field is smooth by definition) and
+    interpolated back. Returns the field on the full grid, median 1 in the mask.
+    """
+    from scipy import ndimage
+
+    zooms = np.abs(np.asarray(zooms, dtype=np.float64))
+    f = np.maximum(1, np.round(step_mm / zooms)).astype(int)
+    sl = tuple(slice(None, None, int(s)) for s in f)
+    d = np.asarray(ref, dtype=np.float64)[sl]
+    m = np.asarray(mask, dtype=bool)[sl] & (d > 0)
+    if int(m.sum()) < 100:
+        raise StepNotApplicableError(
+            "bias_field_correction",
+            "Fewer than 100 positive in-brain voxels; there is nothing to "
+            "estimate a bias field from.",
+        )
+    L = np.zeros_like(d)
+    L[m] = np.log(d[m])
+    B = np.zeros_like(d)
+    sig = sigma_mm / (zooms * f)
+    for _ in range(int(n_iter)):
+        mu, sd, _w, r = _gmm1d((L - B)[m])
+        res = np.zeros_like(d)
+        res[m] = L[m] - (r * mu[:, None]).sum(0)
+        wts = np.zeros_like(d)
+        wts[m] = 1.0 / (r * (sd[:, None] ** 2)).sum(0)
+        num = ndimage.gaussian_filter(res * wts, sig, mode="nearest")
+        den = ndimage.gaussian_filter(wts, sig, mode="nearest")
+        Bn = np.where(den > 1e-9 * den.max(), num / np.maximum(den, 1e-12), 0.0)
+        B = Bn - np.median(Bn[m])
+    full = ndimage.zoom(B, np.array(ref.shape[:3]) / np.array(B.shape), order=1, mode="nearest")
+    full = full[: ref.shape[0], : ref.shape[1], : ref.shape[2]]
+    pad = [(0, ref.shape[i] - full.shape[i]) for i in range(3)]
+    if any(p[1] > 0 for p in pad):
+        full = np.pad(full, pad, mode="edge")
+    return np.exp(full).astype(np.float32)
+
+
+def _class_cv(values: np.ndarray) -> tuple[float, float]:
+    """(CV of white matter, CV of grey matter) from a three-class fit on log intensities."""
+    x = np.log(np.asarray(values, dtype=np.float64)[::max(1, values.size // 300_000)])
+    mu, sd, _w, _r = _gmm1d(x)
+    # for a log-normal class, SD of log ≈ coefficient of variation
+    return float(sd[2]), float(sd[1])
+
+
 def bias_field_correction(img, parameters, output_dir, out_name, base_name):
-    """Log-domain, mask-restricted low-pass bias estimation (N3-style).
+    """Segmentation-based bias-field correction (FAST/Wells principle).
 
     4D input: the field is estimated on the MEAN volume and the SAME field is
-    divided out of every frame, so the time series survives intact (the old
-    implementation kept frame 0 only and silently threw the rest away).
+    divided out of every frame, so the time series survives intact.
     """
-    from scipy.ndimage import gaussian_filter
-
-    sigma_mm = float(parameters.get("sigma_mm", 40.0))
+    sigma_mm = float(parameters.get("sigma_mm", 25.0))
     save_field = bool(parameters.get("save_field", True))
     if sigma_mm <= 0:
         raise StepNotApplicableError(
@@ -68,25 +143,17 @@ def bias_field_correction(img, parameters, output_dir, out_name, base_name):
             "estimate a bias field from.",
         )
 
-    logv = np.zeros(ref.shape, dtype=np.float64)
-    logv[pos] = np.log(ref[pos])
-    w = pos.astype(np.float64)
-    sig = [sigma_mm / z for z in zooms]
-    num = gaussian_filter(logv * w, sig)
-    den = gaussian_filter(w, sig)
-    den[den < 1e-6] = 1e-6
-    logbias = num / den
-    logbias -= np.median(logbias[pos])
-    field = np.exp(logbias).astype(np.float32)
-    field[field <= 0] = 1.0
+    field = estimate_bias_field(ref, pos, zooms, sigma_mm=sigma_mm)
+    field[~np.isfinite(field) | (field <= 0)] = 1.0
 
     cv_before = _cv(ref[pos])
-    if data.ndim == 4:
-        out = data / field[..., None]
-    else:
-        out = data / field
+    out = data / (field[..., None] if data.ndim == 4 else field)
     ref_after = out.mean(axis=3) if out.ndim == 4 else out
     cv_after = _cv(ref_after[pos])
+    wm_cv_b, gm_cv_b = _class_cv(ref[pos])
+    wm_cv_a, gm_cv_a = _class_cv(ref_after[pos])
+    f_in = field[pos]
+    field_ratio = float(np.percentile(f_in, 99) / max(np.percentile(f_in, 1), 1e-6))
 
     out_path = output_dir / out_name
     save_nifti(out, img.affine, img.header, out_path)
@@ -94,33 +161,38 @@ def bias_field_correction(img, parameters, output_dir, out_name, base_name):
     sidecars = []
     if save_field:
         field_path = output_dir / f"{base_name}_bf_field.nii.gz"
-        nib.save(nib.Nifti1Image(field, img.affine), str(field_path))
+        # The sidecar is for looking at; 0.1 % steps keep it ~10x smaller on disk.
+        save_nifti(np.round(field, 3), img.affine, None, field_path)
         sidecars.append({"kind": "bias_field", "path": str(field_path)})
 
-    gain = 100.0 * (1.0 - cv_after / cv_before) if cv_before > 0 else 0.0
+    gain = 100.0 * (1.0 - wm_cv_a / wm_cv_b) if wm_cv_b > 0 else 0.0
     return {
         "output_path": str(out_path),
         "metrics": {
             "sigma_mm": sigma_mm,
+            "wm_cv_before": round(wm_cv_b, 4),
+            "wm_cv_after": round(wm_cv_a, 4),
+            "gm_cv_before": round(gm_cv_b, 4),
+            "gm_cv_after": round(gm_cv_a, 4),
+            "uniformity_gain_pct": round(gain, 2),
             "cv_in_mask_before": round(cv_before, 4),
             "cv_in_mask_after": round(cv_after, 4),
-            "uniformity_gain_pct": round(gain, 2),
-            "field_min": round(float(field.min()), 4),
-            "field_max": round(float(field.max()), 4),
+            "field_min": round(float(np.percentile(f_in, 1)), 4),
+            "field_max": round(float(np.percentile(f_in, 99)), 4),
+            "field_ratio": round(field_ratio, 3),
             "mask_voxels": int(pos.sum()),
         },
         "sidecars": sidecars,
         "note": (
-            "Estimated the smooth multiplicative intensity shading inside the brain "
-            "and divided it out, so the same tissue has the same intensity everywhere "
-            "in the image. The uniformity gain is the drop in the coefficient of "
-            "variation inside the brain mask."
+            "Estimated the smooth intensity shading of the scanner and divided it out, "
+            "so white matter has the same brightness at the front and the back of the "
+            "head. The gain is the drop in white-matter intensity spread."
         ),
         "limitations": [
-            "This is a low-pass (N3-style) approximation, not ITK N4.",
-            "It removes smooth intensity shading; it will not fix sharp intensity artefacts.",
-            "Sigma 40 mm assumes the bias field is much smoother than the anatomy — on an "
-            "image with genuinely large smooth anatomical contrast it can flatten real signal.",
+            "Same principle as FSL FAST's bias estimate (tissue classes + smooth "
+            "field), without its spatial prior; ANTs N4 uses B-splines instead of a "
+            "Gaussian.",
+            "It removes smooth shading only; sharp artefacts stay.",
         ],
     }
 
@@ -221,7 +293,8 @@ def estimate_brain_mask(img, parameters: dict | None = None):
     ``/preprocessing/mask-preview`` route, so what the user adjusted in the
     preview is exactly what gets applied.
 
-    Parameters: ``mask_type`` ('' auto | whole-brain | epi | gm | manual),
+    Parameters: ``mask_type`` ('' auto | template | whole-brain | epi | gm | manual),
+    ``template_threshold`` (template only, 0.2–0.8: lower keeps more tissue),
     ``bounds`` [x0,x1,y0,y1,z0,z1] RAS fractions, ``ellipsoid`` (manual only),
     ``intensity_pct`` (manual only), ``dilate_voxels``, ``erode_voxels``.
     """
@@ -229,11 +302,21 @@ def estimate_brain_mask(img, parameters: dict | None = None):
 
     parameters = parameters or {}
     data = np.asarray(img.dataobj, dtype=np.float32)
-    mask_type = parameters.get("mask_type") or ("epi" if data.ndim == 4 else "whole-brain")
+    mask_type = parameters.get("mask_type") or ("epi" if data.ndim == 4 else "template")
     bounds = _parse_bounds(parameters.get("bounds"))
     shape3 = data.shape[:3]
+    extra: dict = {}
 
-    if mask_type == "manual":
+    if mask_type == "template":
+        from pipelines.template_guided import template_brain_mask
+
+        mask, reg, info = template_brain_mask(
+            img, threshold=float(parameters.get("template_threshold", 0.5) or 0.5),
+            progress=parameters.get("_progress"),
+        )
+        mask_method = "mni_template_affine"
+        extra = {"registration": reg, **info}
+    elif mask_type == "manual":
         box = _box_mask(shape3, img.affine, bounds or (0, 1, 0, 1, 0, 1),
                         bool(parameters.get("ellipsoid", True)))
         mask = _manual_mask(img, data, box, float(parameters.get("intensity_pct", 35)))
@@ -260,15 +343,41 @@ def estimate_brain_mask(img, parameters: dict | None = None):
     dilate = int(parameters.get("dilate_voxels", 0) or 0)
     if dilate > 0:
         mask = binary_dilation(mask, iterations=dilate)
+    if parameters.get("_return_extra"):
+        return np.asarray(mask, dtype=bool), mask_method, mask_type, extra
     return np.asarray(mask, dtype=bool), mask_method, mask_type
 
 
-def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=None):
-    """nilearn-based (or user-guided) brain masking; always writes the mask."""
+def _mask_shape_metrics(mask: np.ndarray, voxel_ml: float) -> dict:
+    """Pieces and holes — the two ways a brain mask visibly goes wrong."""
+    from scipy.ndimage import binary_fill_holes, label
+
+    lab, n = label(mask)
+    sizes = np.bincount(lab.ravel())[1:] if n else np.array([])
+    min_vox = max(1, int(round(1.0 / max(voxel_ml, 1e-9))))  # pieces >= 1 ml
+    filled = binary_fill_holes(mask)
+    holes = int(filled.sum() - mask.sum())
+    return {
+        "n_components_ge_1ml": int((sizes >= min_vox).sum()),
+        "holes_pct": round(100.0 * holes / max(int(filled.sum()), 1), 3),
+    }
+
+
+def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=None,
+                     progress_cb=None):
+    """Template-guided (T1), EPI-based (BOLD) or user-guided brain masking.
+
+    Always writes the mask. For a T1 with the default template estimator it
+    also writes ``<base>_bet_xfm.txt``: the head-to-MNI affine the mask came
+    from, which segmentation and normalisation reuse as their starting point.
+    """
+    from pipelines.register import save_xfm
+
     data = np.asarray(img.dataobj, dtype=np.float32)
     apply_mask = bool(parameters.get("apply", True))
     dilate = int(parameters.get("dilate_voxels", 0) or 0)
-    mask, mask_method, mask_type = estimate_brain_mask(img, parameters)
+    mask, mask_method, mask_type, extra = estimate_brain_mask(
+        img, {**parameters, "_return_extra": True, "_progress": progress_cb})
 
     frac = float(mask.sum()) / float(mask.size)
     if frac < 0.02:
@@ -288,6 +397,20 @@ def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=
     mask_img = nib.Nifti1Image(mask.astype(np.uint8), img.affine)
     mask_img.set_data_dtype(np.uint8)
     nib.save(mask_img, str(mask_path))
+    sidecars = [{"kind": "brain_mask", "path": str(mask_path)}]
+
+    reg_metrics: dict = {}
+    reg = extra.get("registration") if extra else None
+    if reg is not None:
+        xfm_path = output_dir / f"{base_name}_bet_xfm.txt"
+        save_xfm(xfm_path, reg.forward, moving=str(img.get_filename() or base_name),
+                 fixed="MNI152 2mm brain template",
+                 note="Initial head-to-MNI affine used to place the template brain mask.")
+        sidecars.append({"kind": "transform_init", "path": str(xfm_path)})
+        reg_metrics = {
+            "template_similarity_r": round(reg.similarity_after, 4),
+            "template_threshold": extra.get("template_threshold"),
+        }
 
     result: dict = {}
     if apply_mask:
@@ -312,18 +435,26 @@ def brain_extraction(img, parameters, output_dir, out_name, base_name, modality=
             "dilate_voxels": dilate,
             "manual_bounds": list(_parse_bounds(parameters.get("bounds")) or []),
             "applied": apply_mask,
+            **_mask_shape_metrics(mask, voxel_ml),
+            **reg_metrics,
         },
-        "sidecars": [{"kind": "brain_mask", "path": str(mask_path)}],
+        "sidecars": sidecars,
         "note": (
-            "Estimated which voxels are brain and set everything outside them to zero. "
-            "The mask itself was saved next to the output so the viewer, the denoising "
-            "tab and every quality check reuse exactly the same brain definition."
+            ("Aligned the head to the MNI152 template (12-parameter affine), carried the "
+             "template's brain mask back onto this scan and trimmed it with the scan's own "
+             "intensities. " if mask_method == "mni_template_affine" else
+             "Estimated which voxels are brain. ")
+            + "Everything outside the mask was set to zero; the mask itself was saved next "
+            "to the output so the viewer, the denoising tab and every quality check reuse "
+            "exactly the same brain definition."
         ),
         "limitations": [
-            "nilearn's mask is a threshold-plus-morphology estimate, not FSL BET's "
-            "deformable surface model.",
-            "Expect some dura/neck to survive on a full-head T1 — check the mask outline "
-            "before trusting downstream volumes.",
+            "The template mask is placed with a linear (affine) fit, so an unusually "
+            "shaped brain can be clipped at the cortex or keep a rim of dura — check "
+            "the outline, and adjust the threshold, box or dilation if needed.",
+            "This is not FSL BET's deformable surface model or ANTs' atlas-based "
+            "extraction; it is their simplest ancestor, which is why it can run offline "
+            "with no external tools.",
         ],
     })
     return result
@@ -394,13 +525,74 @@ def _prior_maps(target_img):
         return None
 
 
+def _find_transform(img, parameters, *suffixes) -> str | None:
+    """An explicit ``transform_path`` or a head-to-MNI sidecar next to the input."""
+    from pathlib import Path as _P
+
+    explicit = parameters.get("transform_path") or parameters.get("init_transform_path")
+    if explicit and _P(str(explicit)).exists():
+        return str(explicit)
+    fn = img.get_filename()
+    if not fn:
+        return None
+    from pipelines.denoising import _sidecar, base_name_of
+
+    for suffix in suffixes:
+        hit = _sidecar(_P(fn).parent, base_name_of(fn), suffix)
+        if hit:
+            return hit
+    return None
+
+
+def _tissue_segmentation_priors(img, vol, parameters, output_dir, out_name, base_name,
+                                forward):
+    """SPM-style: Gaussian mixture whose weights are the template priors."""
+    from pipelines.template_guided import prior_em_segmentation, warp_tissue_priors
+
+    mask = vol > 0
+    if parameters.get("mask_path"):
+        try:
+            m = np.asarray(nib.load(str(parameters["mask_path"])).dataobj).astype(bool)
+            if m.shape == vol.shape:
+                mask = m & (vol > 0)
+        except Exception:  # pragma: no cover - defensive
+            pass
+    n_vox = int(mask.sum())
+    if n_vox < 1000:
+        raise StepNotApplicableError(
+            "tissue_segmentation",
+            f"Only {n_vox} brain voxels — run brain extraction first so there is a "
+            "brain to segment.",
+        )
+    priors = warp_tissue_priors(nib.Nifti1Image(vol, img.affine), forward)
+    post, info = prior_em_segmentation(vol, mask, priors)
+    return post, mask, info
+
+
 def tissue_segmentation(img, parameters, output_dir, out_name, base_name):
-    """3-class Gaussian-mixture segmentation into CSF / GM / WM."""
+    """3-class segmentation into CSF / GM / WM.
+
+    With a head-to-MNI transform available (written by brain extraction, or
+    passed as ``transform_path``) the MNI152 tissue priors are carried into this
+    scan and used as the class weights of an EM fit (SPM's idea, linear only).
+    Without one it falls back to an intensity-only Gaussian mixture.
+    """
     from sklearn.mixture import GaussianMixture
 
     data = np.asarray(img.dataobj, dtype=np.float32)
     was_4d = data.ndim == 4
     vol = data.mean(axis=3) if was_4d else data
+
+    xfm = None if (was_4d or parameters.get("use_priors") is False) else \
+        _find_transform(img, parameters, "_bet_xfm.txt", "_norm_xfm.txt")
+    if xfm is not None and float(vol.max()) > 0:
+        from pipelines.register import load_xfm
+
+        post, mask, info = _tissue_segmentation_priors(
+            img, vol, parameters, output_dir, out_name, base_name, load_xfm(xfm))
+        return _write_segmentation(img, vol, post, mask, output_dir, out_name, base_name,
+                                   rule="mni_prior_em", info=info, was_4d=was_4d,
+                                   transform=xfm)
 
     if float(vol.max()) <= 0:
         raise StepNotApplicableError(
@@ -499,5 +691,73 @@ def tissue_segmentation(img, parameters, output_dir, out_name, base_name):
             "correction first.",
             "Noisier than SPM's unified segmentation or FSL FAST; good enough for WM/CSF "
             "regressors and for seeing the tissue classes, not for morphometry.",
+        ],
+    }
+
+
+def _write_segmentation(img, vol, post: dict, mask, output_dir, out_name, base_name, *,
+                        rule: str, info: dict, was_4d: bool, transform: str | None):
+    """Label map + three probability maps + the metrics the QC reads."""
+    from scipy.ndimage import binary_erosion
+
+    stack = np.stack([post["csf"], post["gm"], post["wm"]], axis=-1)
+    label_map = np.zeros(vol.shape, dtype=np.uint8)
+    label_map[mask] = (np.argmax(stack[mask], axis=1) + 1).astype(np.uint8)
+
+    out_path = output_dir / out_name
+    label_img = nib.Nifti1Image(label_map, img.affine)
+    label_img.set_data_dtype(np.uint8)
+    nib.save(label_img, str(out_path))
+
+    zooms = [float(z) for z in img.header.get_zooms()[:3]]
+    voxel_ml = float(np.prod([z if z > 0 else 1.0 for z in zooms])) / 1000.0
+    sidecars, volumes = [], {}
+    for tissue in ("csf", "gm", "wm"):
+        p_path = output_dir / f"{base_name}_seg_{tissue}.nii.gz"
+        nib.save(nib.Nifti1Image(post[tissue].astype(np.float32), img.affine), str(p_path))
+        sidecars.append({"kind": "tissue_prob", "path": str(p_path), "tissue": tissue})
+        volumes[tissue] = round(float(post[tissue].sum()) * voxel_ml, 2)
+    total = max(sum(volumes.values()), 1e-9)
+    wm_core = binary_erosion(post["wm"] > 0.9, iterations=1)
+    csf_core = post["csf"] > 0.9
+    means = info.get("class_means", {})
+    metrics = {
+        "csf_ml": volumes["csf"],
+        "gm_ml": volumes["gm"],
+        "wm_ml": volumes["wm"],
+        "gm_fraction": round(volumes["gm"] / total, 4),
+        "wm_fraction": round(volumes["wm"] / total, 4),
+        "csf_fraction": round(volumes["csf"] / total, 4),
+        "class_means": [means.get("csf"), means.get("gm"), means.get("wm")],
+        "class_order_ok": bool(means and means["csf"] < means["gm"] < means["wm"]),
+        "class_assignment_rule": rule,
+        "wm_eroded_voxels": int(wm_core.sum()),
+        "csf_core_voxels": int(csf_core.sum()),
+        "mask_voxels": int(mask.sum()),
+    }
+    if transform:
+        metrics["prior_transform"] = str(transform)
+    note = (
+        "Carried the MNI152 grey/white/CSF prior maps into this scan with the "
+        "head-to-MNI transform from brain extraction, then fitted a three-class "
+        "Gaussian mixture in which every voxel's class weights are those priors "
+        "(the principle of SPM's unified segmentation, with a linear transform). "
+        f"The white-matter and CSF maps ({base_name}_seg_wm / _seg_csf) are what "
+        "denoising takes its noise signals from."
+    )
+    if was_4d:
+        note += " The input was a 4D series, so the mean volume was segmented."
+        metrics["segmented"] = "mean_volume_of_4d"
+    return {
+        "output_path": str(out_path),
+        "metrics": metrics,
+        "sidecars": sidecars,
+        "note": note,
+        "limitations": [
+            "The priors are placed with a linear transform, so where this brain differs "
+            "in shape from the template the priors are blurrier than SPM's.",
+            "No bias-field model of its own — run bias-field correction first.",
+            "Good enough for WM/CSF noise regressors and for seeing the tissue classes; "
+            "not a replacement for FAST/SPM/FreeSurfer in morphometry.",
         ],
     }

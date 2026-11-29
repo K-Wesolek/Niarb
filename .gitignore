@@ -89,3 +89,7 @@ dist-appimage/
 
 # Stray runtime droppings
 *.pid
+
+# dane obrazowe - za duże na GitHuba
+*.nii
+*.nii.gz

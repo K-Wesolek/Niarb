@@ -1,9 +1,11 @@
 import { useRef, useMemo, useState, useCallback, useEffect } from 'react';
+import { ENGINE_DOWN_MESSAGE } from '../../services/engine';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { api } from '../../services/api';
 import type { NiftiVolume, BrainRegion } from '../../types';
+import { t } from '../../i18n';
 
 interface BrainViewer3DProps {
   volume: NiftiVolume;
@@ -264,7 +266,7 @@ export function BrainViewer3D(props: BrainViewer3DProps) {
       .catch((err) => {
         if (cancelled) return;
         console.error('Failed to load brain mesh:', err);
-        setError('Could not load 3D brain model. Make sure the Python backend is running.');
+        setError(t('Could not load the 3D brain model.'));
         setLoading(false);
       });
 
@@ -276,8 +278,8 @@ export function BrainViewer3D(props: BrainViewer3DProps) {
       <div className="relative w-full h-full bg-viewer-bg rounded-lg overflow-hidden flex items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-4 border-viewer-line border-t-accent mx-auto mb-4" />
-          <p className="text-viewer-text-muted text-sm">Loading 3D brain model...</p>
-          <p className="text-viewer-text-dim text-xs mt-1">Generating surface mesh from MNI152 template</p>
+          <p className="text-viewer-text-muted text-sm">{t('Loading 3D brain model...')}</p>
+          <p className="text-viewer-text-dim text-xs mt-1">{t('Generating surface mesh from MNI152 template')}</p>
         </div>
       </div>
     );
@@ -287,9 +289,9 @@ export function BrainViewer3D(props: BrainViewer3DProps) {
     return (
       <div className="relative w-full h-full bg-viewer-bg rounded-lg overflow-hidden flex items-center justify-center">
         <div className="text-center px-8">
-          <p className="text-signal-neg text-sm">{error || 'Failed to load brain model'}</p>
+          <p className="text-signal-neg text-sm">{error || t('Failed to load brain model')}</p>
           <p className="text-viewer-text-dim text-xs mt-2">
-            The 3D viewer requires the Python backend. Start it with: cd backend && python3 server.py
+            {t(ENGINE_DOWN_MESSAGE)}
           </p>
         </div>
       </div>
@@ -312,17 +314,17 @@ export function BrainViewer3D(props: BrainViewer3DProps) {
 
       {/* Legend */}
       <div className="absolute top-4 right-4 bg-viewer-overlay-strong text-xs text-viewer-text px-3 py-2 rounded-lg max-h-48 overflow-y-auto">
-        <div className="font-medium text-white mb-1">Brain Regions</div>
-        <div className="text-viewer-text-dim">Click a region for details</div>
-        <div className="text-viewer-text-dim mt-1">{meshData.regions.length} regions loaded</div>
+        <div className="font-medium text-white mb-1">{t('Brain Regions')}</div>
+        <div className="text-viewer-text-dim">{t('Click a region for details')}</div>
+        <div className="text-viewer-text-dim mt-1">{t('regions loaded: {n}', { n: meshData.regions.length })}</div>
       </div>
 
       {/* Controls help */}
       <div className="absolute bottom-4 left-4 text-xs text-viewer-text-muted bg-viewer-overlay px-3 py-2 rounded-lg">
-        <div>Left click + drag: Rotate</div>
-        <div>Scroll: Zoom</div>
-        <div>Right click + drag: Pan</div>
-        <div>Click region: Show details</div>
+        <div>{t('Left click + drag: Rotate')}</div>
+        <div>{t('Scroll: Zoom')}</div>
+        <div>{t('Right click + drag: Pan')}</div>
+        <div>{t('Click region: Show details')}</div>
       </div>
     </div>
   );

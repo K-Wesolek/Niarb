@@ -57,7 +57,7 @@ QC_REGISTRY: dict[str, dict] = {
             "What the data looks like before anything is done to it: how stable the "
             "signal is over time, and whether any volume is obviously broken."
         ),
-        "plots": ["mean_volume", "tsnr_map", "global_signal", "intensity_histogram"],
+        "plots": ["mean_volume", "tsnr_map", "global_signal", "raw_carpet", "intensity_histogram"],
         "run": _lazy("qc_quality_check"),
     },
     "bias_field_correction": {
@@ -143,9 +143,34 @@ QC_REGISTRY: dict[str, dict] = {
             "outlier_traces",
             "carpet_before_after",
             "power_spectrum",
+            "fc_distribution",
             "variance_explained",
         ],
         "run": _lazy("qc_denoising"),
+    },
+    "denoise_confounds": {
+        "title": "Confound regression",
+        "what_it_checks": (
+            "Whether removing the motion and tissue signals took out the shared noise "
+            "that makes every voxel correlate with every other."
+        ),
+        "plots": ["carpet_before_after", "fc_distribution"],
+        "run": _lazy("qc_denoise_confounds"),
+    },
+    "denoise_bandpass": {
+        "title": "Band-pass filter",
+        "what_it_checks": "Whether only the chosen frequency band is left in the data.",
+        "plots": ["power_spectrum", "carpet_before_after"],
+        "run": _lazy("qc_denoise_bandpass"),
+    },
+    "denoise_scrub": {
+        "title": "Scrubbing — why each volume was kept or removed",
+        "what_it_checks": (
+            "Which volumes the motion and signal-change detectors flagged, and whether "
+            "the stripes they caused left the data."
+        ),
+        "plots": ["outlier_traces", "carpet_before_after", "fc_distribution"],
+        "run": _lazy("qc_denoise_scrub"),
     },
 }
 
@@ -275,6 +300,22 @@ def run_qc(step_id: str, before: str, after: str | None, *, task_id: str,
             ),
         })
 
+    # The verdict reads the step's own numbers AND the QC's re-measurements
+    # (the QC wins where both exist: it is the independent evidence).
+    try:
+        from qc.thresholds import evaluate
+
+        ex = extras or {}
+        merged = {**(ex.get("step_metrics") or {}), **(ex.get("run_metrics") or {}),
+                  **(result.get("metrics") or {})}
+        result["verdict"] = (evaluate(step_id, merged) if result["status"] == "ok"
+                             else {"level": "none", "headline": result.get("interpretation", ""),
+                                   "cause": "", "reasons": [], "needs_visual_check": False})
+    except Exception as exc:  # pragma: no cover - a verdict must never break a QC
+        logger.warning("Verdict for %s failed: %s", step_id, exc)
+        result["verdict"] = {"level": "none", "headline": "", "cause": "", "reasons": [],
+                             "needs_visual_check": False}
+
     result["elapsed_s"] = round(time.perf_counter() - started, 3)
     return jsonable(result)
 
@@ -297,6 +338,8 @@ def record_qc(result: QCResult, step_id: str, before: str, after: str | None) ->
 
     params = {
         "step": step_id,
+        "verdict": (result.get("verdict") or {}).get("level"),
+        "verdict_headline": (result.get("verdict") or {}).get("headline"),
         "package": result.get("package", ""),
         "code": result.get("code", ""),
         "interpretation": result.get("interpretation", ""),
@@ -316,6 +359,15 @@ def record_qc(result: QCResult, step_id: str, before: str, after: str | None) ->
                 path,
                 caption=captions[i] if i < len(captions) else "",
                 url=urls[i] if i < len(urls) else None,
+            ))
+        verdict = result.get("verdict") or {}
+        if verdict.get("reasons"):
+            rich.append(_out.table(
+                "What can be tracked here — verdict per measure",
+                [[r["label"], r["display"], r["expected"], r["level"].upper(),
+                  r["source"] + (" (Niarb heuristic)" if r["basis"] == "H" else "")]
+                 for r in verdict["reasons"]],
+                columns=["Measure", "Value", "Expected", "Verdict", "Source"],
             ))
         table = _out.metrics_table(result.get("metrics"), "Measured by this check")
         if table:

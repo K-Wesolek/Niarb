@@ -40,6 +40,7 @@ _API_MODULES = (
     "api.surface",
     "api.session",
     "api.export_routes",
+    "api.workflow",
 )
 for _name in _API_MODULES:
     _mod = sys.modules.get(_name)
@@ -55,7 +56,6 @@ from api.core import (  # noqa: E402,F401  (re-exported for tests / callers)
     RESULTS_DIR,
     EXPORT_DIR,
     PLOTS_DIR,
-    broadcast_progress,
 )
 from api import (  # noqa: E402
     analysis as _analysis_api,
@@ -69,6 +69,7 @@ from api import (  # noqa: E402
     session as _session_api,
     surface as _surface_api,
     system as _system_api,
+    workflow as _workflow_api,
 )
 
 # Handlers addressed directly (not over HTTP) by the test-suite.
@@ -114,11 +115,22 @@ from api.surface import get_surface_labels  # noqa: E402,F401
 
 app = FastAPI(title="Niarb Backend", version="1.0.0")
 
-# CORS for the Electrobun webview / the vite dev server.
+# CORS: only Niarb's own front ends may call the engine (code review CR-1).
+# The packaged app serves UI and API from one origin and needs none of this;
+# the dev server (Vite) and the Electrobun webview (views://) do. Any other web
+# page open in the same browser must NOT be able to read files through the API.
+_ORIGINS = [
+    "http://localhost:5173", "http://127.0.0.1:5173",
+    "views://mainview", "null",
+]
+_extra = os.environ.get("NIARB_CORS_ORIGINS", "").strip()
+if _extra:
+    _ORIGINS += [o.strip() for o in _extra.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_ORIGINS,
+    allow_origin_regex=r"^(views|file)://.*$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -135,6 +147,7 @@ for _router_module in (
     _surface_api,
     _export_api,
     _session_api,
+    _workflow_api,
 ):
     app.include_router(_router_module.router)
 
@@ -159,7 +172,34 @@ if _UI_DIR:
 
 # ===== Run Server =====
 
+def _exit_with_parent() -> None:
+    """Packaged app: stop when the window that started the engine is gone.
+
+    Electron stops the engine on a normal quit; this covers a crash or a kill,
+    so no orphaned engine keeps the port and the session file busy.
+    """
+    raw = os.environ.get("NIARB_PARENT_PID", "").strip()
+    if not raw.isdigit():
+        return
+    import threading
+    import time
+
+    ppid = int(raw)
+
+    def watch():
+        while True:
+            time.sleep(2.0)
+            try:
+                os.kill(ppid, 0)
+            except OSError:
+                logger.info("The Niarb window (pid %s) is gone; stopping the engine.", ppid)
+                os._exit(0)
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
 if __name__ == "__main__":
+    _exit_with_parent()
     port = int(os.environ.get("NIARB_PORT", "8645"))
     # Desktop app: loopback only. A packaged build must not put a filesystem-
     # reading API on the LAN, and binding 0.0.0.0 also trips the firewall

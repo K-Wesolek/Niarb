@@ -63,13 +63,16 @@ def text(body: str, title: str = "") -> dict:
     return {"type": "text", "title": str(title), "body": str(body)}
 
 
-def table(title: str, rows: Iterable[Iterable[Any]]) -> dict:
-    """A two-column (or wider) table of measured values."""
-    return {
+def table(title: str, rows: Iterable[Iterable[Any]], columns: Iterable[str] | None = None) -> dict:
+    """A two-column (or wider) table of measured values; ``columns`` names the header."""
+    rec = {
         "type": "table",
         "title": str(title),
         "rows": [[_scalar(c) for c in row] for row in rows],
     }
+    if columns:
+        rec["columns"] = [str(c) for c in columns]
+    return rec
 
 
 def metrics_table(metrics: dict | None, title: str = "Measured") -> dict | None:
@@ -145,7 +148,9 @@ def _markdown_table(rec: dict) -> str:
     if not rows:
         return ""
     width = max(len(r) for r in rows)
-    head = ["Measure", "Value"][:width] + [f"col{i}" for i in range(2, width)]
+    cols = [str(c) for c in (rec.get("columns") or [])]
+    head = (cols + [""] * (width - len(cols)))[:width] if cols else (
+        ["Measure", "Value"][:width] + [f"col{i}" for i in range(2, width)])
     lines = ["| " + " | ".join(head) + " |",
              "|" + "|".join(["---"] * width) + "|"]
     for r in rows:

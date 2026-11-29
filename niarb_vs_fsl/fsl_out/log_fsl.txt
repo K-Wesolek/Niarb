@@ -1,0 +1,16 @@
+FSL 6.0.7.22
+AFNI ++ 3dFWHMx: AFNI version=AFNI_26.1.00 (Apr 10 2026) [64-bit]
++ bet /home/krzysztof/Desktop/masters-main/sub-019/anat/sub-019_T1w.nii.gz T1_brain -m
+   (5 s)
++ fast -t 1 -B -o T1_fast T1_brain
+   (221 s)
++ flirt -in T1_brain -ref /home/krzysztof/fsl/data/standard/MNI152_T1_2mm_brain -dof 12 -out T1_brain_mni -omat T1_to_mni.mat
+   (48 s)
++ mcflirt -in /home/krzysztof/Desktop/masters-main/sub-019/func/sub-019_task-rest_bold.nii.gz -out bold_mcf -plots -rmsrel -rmsabs
+   (58 s)
++ fsl_motion_outliers -i /home/krzysztof/Desktop/masters-main/sub-019/func/sub-019_task-rest_bold.nii.gz -o fmo_fd_confounds.txt --fd --thresh=0.5 -s fmo_fd.txt -p fmo_fd.png
+   (98 s)
++ fsl_motion_outliers -i /home/krzysztof/Desktop/masters-main/sub-019/func/sub-019_task-rest_bold.nii.gz -o fmo_dvars_confounds.txt --dvars -s fmo_dvars.txt -p fmo_dvars.png
+   (128 s)
++ fslmaths bold_mcf -s 2.547987090198743 bold_mcf_sm6
+   (39 s)

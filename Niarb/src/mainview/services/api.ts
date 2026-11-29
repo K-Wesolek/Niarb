@@ -1,8 +1,10 @@
 /**
  * Python Backend API Client
- * Communicates with FastAPI server via HTTP REST + WebSocket
+ * Communicates with the local analysis engine (FastAPI) over HTTP.
  */
 
+import { ENGINE_DOWN_MESSAGE } from './engine';
+import { t } from '../i18n';
 import type {
   DenoisingApplicable,
   DenoisingQcResult,
@@ -43,6 +45,20 @@ export interface BrainMaskPreview {
   mask_voxels: number;
   mask_estimator: string;
   shape: number[];
+  /** Where each slice sits in the PNG, for drawing the box with the mouse. */
+  panels?: MaskPanel[];
+  bounds?: number[];
+}
+
+export interface MaskPanel {
+  name: 'Sagittal' | 'Coronal' | 'Axial';
+  /** [left, top, right, bottom] as fractions of the PNG. */
+  box: [number, number, number, number];
+  /** Slice size in voxels [width, height]. */
+  size: [number, number];
+  /** Which of the six bounds [x0,x1,y0,y1,z0,z1] the horizontal / vertical axis sets. */
+  h_bounds: [number, number];
+  v_bounds: [number, number];
 }
 
 /**
@@ -67,7 +83,6 @@ function resolveApiBase(): string {
 }
 
 export const API_BASE = resolveApiBase();
-const WS_BASE = API_BASE.replace(/^http/, 'ws');
 
 const DEFAULT_TIMEOUT = 30_000; // 30s for normal requests
 const LONG_TIMEOUT = 300_000;   // 5min for analysis/preprocessing
@@ -95,8 +110,8 @@ async function fetchWithTimeout(
 
       if (err.name === 'AbortError') {
         throw new Error(
-          `Request timed out after ${timeout / 1000}s. ` +
-          `URL: ${typeof input === 'string' ? input : (input as Request).url}`
+          t('Request timed out after {s} s.', { s: timeout / 1000 }) +
+          ` URL: ${typeof input === 'string' ? input : (input as Request).url}`
         );
       }
 
@@ -111,87 +126,26 @@ async function fetchWithTimeout(
       const url = typeof input === 'string' ? input : (input as Request).url;
       if (err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError')) {
         throw new Error(
-          `Network error reaching ${url}. ` +
-          'Check that the Python backend is running: cd backend && python3 server.py'
+          `${t(ENGINE_DOWN_MESSAGE)} (${url})`
         );
       }
       throw err;
     }
   }
-  throw lastError || new Error('Fetch failed');
+  throw lastError || new Error(t('Fetch failed'));
 }
 
-type ProgressCallback = (data: { step: string; progress: number; message: string }) => void;
-
 class BackendAPI {
-  private ws: WebSocket | null = null;
-  private progressListeners: Map<string, ProgressCallback> = new Map();
-
   // ===== Connection =====
 
   async checkHealth(): Promise<{
     status: string;
     python_version: string;
-    fsl_available: boolean;
-    spm_available: boolean;
-    gpu_available: boolean;
+    version?: string;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/health`, { timeout: 5_000 });
-    if (!res.ok) throw new Error('Backend not available');
+    if (!res.ok) throw new Error(t('Backend not available'));
     return res.json();
-  }
-
-  connectWebSocket(): Promise<void> {
-    // Close existing socket before opening a new one
-    if (this.ws) {
-      this.ws.onclose = null;
-      this.ws.close();
-      this.ws = null;
-    }
-
-    return new Promise((resolve, reject) => {
-      this.ws = new WebSocket(`${WS_BASE}/ws`);
-      this.ws.onopen = () => resolve();
-      this.ws.onerror = () => reject(new Error('WebSocket connection failed'));
-      this.ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'progress' && data.taskId) {
-            const listener = this.progressListeners.get(data.taskId);
-            if (listener) listener(data);
-          }
-        } catch {
-          // Ignore malformed WebSocket frames
-        }
-      };
-      this.ws.onclose = () => {
-        this.ws = null;
-        // Auto-reconnect after 3s if the backend is still reachable
-        this._scheduleReconnect();
-      };
-    });
-  }
-
-  private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-  private _scheduleReconnect() {
-    if (this._reconnectTimer) return; // already scheduled
-    this._reconnectTimer = setTimeout(async () => {
-      this._reconnectTimer = null;
-      try {
-        await this.connectWebSocket();
-        console.log('WebSocket reconnected');
-      } catch {
-        // Backend may be down — don't schedule another reconnect.
-        // The health check in App.tsx will trigger a new connectWebSocket()
-        // when the backend comes back online.
-      }
-    }, 3000);
-  }
-
-  onProgress(taskId: string, callback: ProgressCallback): () => void {
-    this.progressListeners.set(taskId, callback);
-    return () => this.progressListeners.delete(taskId);
   }
 
   // ===== File Operations =====
@@ -200,7 +154,7 @@ class BackendAPI {
     const formData = new FormData();
     formData.append('file', file);
     const res = await fetchWithTimeout(`${API_BASE}/upload`, { method: 'POST', body: formData, timeout: LONG_TIMEOUT });
-    if (!res.ok) throw new Error('Upload failed');
+    if (!res.ok) throw new Error(t('The file could not be copied into the workspace.'));
     return res.json();
   }
 
@@ -211,7 +165,7 @@ class BackendAPI {
     description: string;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/file/info?path=${encodeURIComponent(filePath)}`);
-    if (!res.ok) throw new Error('Failed to get file info');
+    if (!res.ok) throw new Error(t('Failed to get file info'));
     return res.json();
   }
 
@@ -232,7 +186,7 @@ class BackendAPI {
       body: JSON.stringify(config),
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error('Preprocessing request failed');
+    if (!res.ok) throw new Error(t('Preprocessing request failed'));
     return res.json();
   }
 
@@ -240,7 +194,7 @@ class BackendAPI {
    *  cannot be interrupted mid-computation); every later step is skipped. */
   async cancelPreprocessing(taskId: string): Promise<{ cancelled: boolean }> {
     const res = await fetchWithTimeout(`${API_BASE}/preprocessing/cancel/${taskId}`, { method: 'POST' });
-    if (!res.ok) throw new Error('Cancel request failed');
+    if (!res.ok) throw new Error(t('Cancel request failed'));
     return res.json();
   }
 
@@ -258,7 +212,7 @@ class BackendAPI {
     });
     if (!res.ok) {
       const detail = await res.json().catch(() => null);
-      throw new Error(detail?.detail || 'Mask preview failed');
+      throw new Error(detail?.detail || t('Mask preview failed'));
     }
     return res.json();
   }
@@ -276,6 +230,56 @@ class BackendAPI {
       return data.picked ? (data.path as string) : null;
     } catch {
       return null;
+    }
+  }
+
+  /** Native multi-file picker: the scans are opened where they are (no copy).
+   *  Returns [] when cancelled or when no native dialog is available. */
+  async pickFiles(): Promise<string[]> {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/pick-files`, { method: 'POST', timeout: 300000 });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.picked ? (data.paths as string[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Open a report Niarb wrote with the system's default app (browser for HTML). */
+  async openFile(path: string): Promise<boolean> {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/open-file`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }), timeout: 10000,
+      });
+      return res.ok && !!(await res.json()).opened;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Write the results report, notebook, script and log into the project's report/ folder. */
+  async writeReport(sections: string[]): Promise<{ folder: string; files: Record<string, { path: string; size: number }> }> {
+    const res = await fetchWithTimeout(`${API_BASE}/session/report/write`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sections: sections.join(',') }), timeout: 300000, retries: 0,
+    });
+    if (!res.ok) throw new Error(t('The report could not be written ({status}).', { status: res.status }));
+    return res.json();
+  }
+
+  /** Show a folder — or a file, selected — in the system file manager. */
+  async showInFolder(path: string): Promise<boolean> {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/open-folder`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }), timeout: 10000,
+      });
+      if (!res.ok) return false;
+      return !!(await res.json()).opened;
+    } catch {
+      return false;
     }
   }
 
@@ -325,7 +329,7 @@ class BackendAPI {
     sidecars?: Array<{ kind: string; path: string; step: string; file?: string; size_bytes?: number }>;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/preprocessing/status/${taskId}`);
-    if (!res.ok) throw new Error('Failed to get preprocessing status');
+    if (!res.ok) throw new Error(t('Failed to get preprocessing status'));
     return res.json();
   }
 
@@ -337,7 +341,7 @@ class BackendAPI {
     plots: Record<string, string>; // base64 encoded images
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/preprocessing/quality?path=${encodeURIComponent(filePath)}`, { timeout: LONG_TIMEOUT });
-    if (!res.ok) throw new Error('Quality check failed');
+    if (!res.ok) throw new Error(t('Quality check failed'));
     return res.json();
   }
 
@@ -357,7 +361,7 @@ class BackendAPI {
       body: JSON.stringify(config),
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error('Analysis request failed');
+    if (!res.ok) throw new Error(t('Analysis request failed'));
     return res.json();
   }
 
@@ -370,7 +374,7 @@ class BackendAPI {
     const res = await fetchWithTimeout(`${API_BASE}/analysis/status/${taskId}`, {
       retries: 2,
     });
-    if (!res.ok) throw new Error('Failed to get analysis status');
+    if (!res.ok) throw new Error(t('Failed to get analysis status'));
     return res.json();
   }
 
@@ -379,7 +383,7 @@ class BackendAPI {
       timeout: LONG_TIMEOUT,
       retries: 3,
     });
-    if (!res.ok) throw new Error('Failed to get analysis results');
+    if (!res.ok) throw new Error(t('Failed to get analysis results'));
     return res.json();
   }
 
@@ -389,7 +393,7 @@ class BackendAPI {
     Array<{ id: string; name: string; description: string; region_count: number }>
   > {
     const res = await fetchWithTimeout(`${API_BASE}/atlas/list`);
-    if (!res.ok) throw new Error('Failed to get atlases');
+    if (!res.ok) throw new Error(t('Failed to get atlases'));
     return res.json();
   }
 
@@ -404,7 +408,7 @@ class BackendAPI {
     }>
   > {
     const res = await fetchWithTimeout(`${API_BASE}/atlas/${atlasId}/regions`);
-    if (!res.ok) throw new Error('Failed to get atlas regions');
+    if (!res.ok) throw new Error(t('Failed to get atlas regions'));
     return res.json();
   }
 
@@ -454,7 +458,7 @@ class BackendAPI {
       `${API_BASE}/atlas/${encodeURIComponent(atlasId)}/threshold-info${q}`,
       { timeout: LONG_TIMEOUT },
     );
-    if (!res.ok) throw new Error('Failed to get atlas threshold info');
+    if (!res.ok) throw new Error(t('Failed to get atlas threshold info'));
     return res.json();
   }
 
@@ -462,7 +466,7 @@ class BackendAPI {
     atlasId: string,
   ): Promise<Array<{ index: number; name: string; color: [number, number, number] }>> {
     const res = await fetchWithTimeout(`${API_BASE}/atlas/${atlasId}/labels`);
-    if (!res.ok) throw new Error('Failed to get atlas labels');
+    if (!res.ok) throw new Error(t('Failed to get atlas labels'));
     return res.json();
   }
 
@@ -481,7 +485,7 @@ class BackendAPI {
       ? `${API_BASE}/brain-mesh?atlas=${atlasId}`
       : `${API_BASE}/brain-mesh`;
     const res = await fetchWithTimeout(url, { timeout: LONG_TIMEOUT });
-    if (!res.ok) throw new Error('Failed to get brain mesh');
+    if (!res.ok) throw new Error(t('Failed to get brain mesh'));
     return res.json();
   }
 
@@ -504,7 +508,7 @@ class BackendAPI {
       const detail = await res.json().catch(() => null);
       throw new Error(
         (detail && (detail.detail as string)) ||
-          `Could not label the surface with '${atlasId}'`,
+          t('Could not label the surface with “{atlas}”', { atlas: atlasId }),
       );
     }
     return res.json();
@@ -525,7 +529,7 @@ class BackendAPI {
     });
     if (!res.ok) {
       const detail = await res.json().catch(() => null);
-      throw new Error((detail && (detail.detail as string)) || 'Could not open that link');
+      throw new Error((detail && (detail.detail as string)) || t('Could not open that link'));
     }
     return res.json();
   }
@@ -552,7 +556,7 @@ class BackendAPI {
       body: JSON.stringify(config),
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error('BOLD extraction failed');
+    if (!res.ok) throw new Error(t('BOLD extraction failed'));
     return res.json();
   }
 
@@ -580,7 +584,7 @@ class BackendAPI {
       body: JSON.stringify(config),
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Seed correlation failed');
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || t('Seed correlation failed'));
     return res.json();
   }
 
@@ -600,7 +604,7 @@ class BackendAPI {
       body: JSON.stringify(config),
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Voxel timeseries failed');
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || t('Voxel timeseries failed'));
     return res.json();
   }
 
@@ -620,13 +624,13 @@ class BackendAPI {
       body: JSON.stringify(config),
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error('Export failed');
+    if (!res.ok) throw new Error(t('Export failed'));
     return res.json();
   }
 
   async downloadFile(url: string): Promise<Blob> {
     const res = await fetchWithTimeout(`${API_BASE}${url}`, { timeout: LONG_TIMEOUT });
-    if (!res.ok) throw new Error('Download failed');
+    if (!res.ok) throw new Error(t('Download failed'));
     return res.blob();
   }
 
@@ -634,7 +638,7 @@ class BackendAPI {
 
   async listSamples(): Promise<SampleMeta[]> {
     const res = await fetchWithTimeout(`${API_BASE}/samples/list`);
-    if (!res.ok) throw new Error('Failed to list samples');
+    if (!res.ok) throw new Error(t('Failed to list samples'));
     return res.json();
   }
 
@@ -644,7 +648,7 @@ class BackendAPI {
       method: 'POST',
       timeout: LONG_TIMEOUT,
     });
-    if (!res.ok) throw new Error('Failed to load sample');
+    if (!res.ok) throw new Error(t('Failed to load sample'));
     return res.json();
   }
 
@@ -652,7 +656,7 @@ class BackendAPI {
    *  in-browser volumes after the window was reloaded (e.g. resume from sleep). */
   async fetchNiftiBuffer(path: string): Promise<ArrayBuffer> {
     const res = await fetchWithTimeout(this.getFileNiftiUrl(path), { timeout: LONG_TIMEOUT });
-    if (!res.ok) throw new Error(`Could not read ${path} (${res.status})`);
+    if (!res.ok) throw new Error(t('Could not read {path} ({status})', { path, status: res.status }));
     return res.arrayBuffer();
   }
 
@@ -679,7 +683,7 @@ class BackendAPI {
     const res = await fetchWithTimeout(
       `${API_BASE}/preprocessing/applicable?path=${encodeURIComponent(filePath)}`,
     );
-    if (!res.ok) throw new Error('Failed to query step applicability');
+    if (!res.ok) throw new Error(t('Failed to query step applicability'));
     return res.json();
   }
 
@@ -693,7 +697,7 @@ class BackendAPI {
     const res = await fetchWithTimeout(
       `${API_BASE}/preprocessing/sidecars/${encodeURIComponent(taskId)}`,
     );
-    if (!res.ok) throw new Error('Failed to fetch preprocessing sidecars');
+    if (!res.ok) throw new Error(t('Failed to fetch preprocessing sidecars'));
     return res.json();
   }
 
@@ -708,7 +712,7 @@ class BackendAPI {
       `${API_BASE}/preprocessing/preview/${encodeURIComponent(taskId)}/${encodeURIComponent(stepId)}`,
     );
     if (res.status === 404) return null;
-    if (!res.ok) throw new Error('Failed to fetch preview');
+    if (!res.ok) throw new Error(t('Failed to fetch preview'));
     return res.json();
   }
 
@@ -726,7 +730,7 @@ class BackendAPI {
     }>;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/qc/applicable`);
-    if (!res.ok) throw new Error('Failed to query quality-check applicability');
+    if (!res.ok) throw new Error(t('Failed to query quality-check applicability'));
     return res.json();
   }
 
@@ -737,7 +741,7 @@ class BackendAPI {
       { timeout: LONG_TIMEOUT },
     );
     if (res.status === 404) return null;
-    if (!res.ok) throw new Error('Failed to fetch the quality check');
+    if (!res.ok) throw new Error(t('Failed to fetch the quality check'));
     return res.json();
   }
 
@@ -748,7 +752,7 @@ class BackendAPI {
     const res = await fetchWithTimeout(
       `${API_BASE}/denoising/applicable?path=${encodeURIComponent(filePath)}`,
     );
-    if (!res.ok) throw new Error('Failed to inspect this file for denoising');
+    if (!res.ok) throw new Error(t('Failed to inspect this file for denoising'));
     return res.json();
   }
 
@@ -772,10 +776,10 @@ class BackendAPI {
       const detail = (body?.detail ?? {}) as { error?: string; message?: string };
       throw new DenoisingRequestError(
         detail.error || 'invalid_request',
-        detail.message || 'This denoising request cannot be run on this file.',
+        detail.message || t('This denoising request cannot be run on this file.'),
       );
     }
-    if (!res.ok) throw new Error('Failed to start denoising');
+    if (!res.ok) throw new Error(t('Failed to start denoising'));
     return res.json();
   }
 
@@ -783,7 +787,7 @@ class BackendAPI {
     const res = await fetchWithTimeout(
       `${API_BASE}/denoising/status/${encodeURIComponent(taskId)}`,
     );
-    if (!res.ok) throw new Error('Failed to fetch denoising status');
+    if (!res.ok) throw new Error(t('Failed to fetch denoising status'));
     return res.json();
   }
 
@@ -794,7 +798,7 @@ class BackendAPI {
       { timeout: LONG_TIMEOUT },
     );
     if (res.status === 404) return null;
-    if (!res.ok) throw new Error('Failed to fetch the denoising quality check');
+    if (!res.ok) throw new Error(t('Failed to fetch the denoising quality check'));
     return res.json();
   }
 
@@ -812,7 +816,7 @@ class BackendAPI {
       body: JSON.stringify(input),
       timeout: 5_000,
     });
-    if (!res.ok) throw new Error('Failed to record UI action');
+    if (!res.ok) throw new Error(t('Failed to record UI action'));
     return res.json();
   }
 
@@ -824,20 +828,20 @@ class BackendAPI {
     ui_count: number;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/session/current`, { timeout: 5_000 });
-    if (!res.ok) throw new Error('Failed to fetch current session');
+    if (!res.ok) throw new Error(t('Failed to fetch current session'));
     return res.json();
   }
 
   async sessionEvents(): Promise<SessionAction[]> {
     const res = await fetchWithTimeout(`${API_BASE}/session/events`, { timeout: 5_000 });
-    if (!res.ok) throw new Error('Failed to fetch session events');
+    if (!res.ok) throw new Error(t('Failed to fetch session events'));
     return res.json();
   }
 
   /** Blocks the user hid. Kept server-side so the record is never falsified. */
   async sessionRemovedEvents(): Promise<SessionAction[]> {
     const res = await fetchWithTimeout(`${API_BASE}/session/events/removed`, { timeout: 5_000 });
-    if (!res.ok) throw new Error('Failed to fetch hidden session events');
+    if (!res.ok) throw new Error(t('Failed to fetch hidden session events'));
     return res.json();
   }
 
@@ -847,7 +851,7 @@ class BackendAPI {
       `${API_BASE}/session/events/${encodeURIComponent(actionId)}`,
       { method: 'DELETE' },
     );
-    if (!res.ok) throw new Error('Failed to remove the block');
+    if (!res.ok) throw new Error(t('Failed to remove the block'));
     return res.json();
   }
 
@@ -856,7 +860,7 @@ class BackendAPI {
       `${API_BASE}/session/events/${encodeURIComponent(actionId)}/restore`,
       { method: 'POST' },
     );
-    if (!res.ok) throw new Error('Failed to restore the block');
+    if (!res.ok) throw new Error(t('Failed to restore the block'));
     return res.json();
   }
 
@@ -870,14 +874,14 @@ class BackendAPI {
     });
     if (!res.ok) {
       const detail = await res.json().catch(() => null);
-      throw new Error(detail?.detail || 'Failed to reorder the notebook');
+      throw new Error(detail?.detail || t('Failed to reorder the notebook'));
     }
     return res.json();
   }
 
   async sessionReset(): Promise<{ session_id: string; started_at: string }> {
     const res = await fetchWithTimeout(`${API_BASE}/session/reset`, { method: 'POST' });
-    if (!res.ok) throw new Error('Failed to reset session');
+    if (!res.ok) throw new Error(t('Failed to reset session'));
     return res.json();
   }
 
@@ -903,7 +907,7 @@ class BackendAPI {
     note: string;
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/template/mni152/info`);
-    if (!res.ok) throw new Error('MNI152 template is not bundled with this build');
+    if (!res.ok) throw new Error(t('MNI152 template is not bundled with this build'));
     return res.json();
   }
 
@@ -927,7 +931,7 @@ class BackendAPI {
     });
     if (!res.ok) {
       const detail = await res.json().catch(() => null);
-      throw new Error(detail?.detail || 'Region x region connectivity failed');
+      throw new Error(detail?.detail || t('Region x region connectivity failed'));
     }
     return res.json();
   }
@@ -953,7 +957,7 @@ class BackendAPI {
     });
     if (!res.ok) {
       const detail = await res.json().catch(() => null);
-      throw new Error(detail?.detail || 'ROI definition failed');
+      throw new Error(detail?.detail || t('ROI definition failed'));
     }
     return res.json();
   }
@@ -979,7 +983,7 @@ class BackendAPI {
     });
     if (!res.ok) {
       const detail = await res.json().catch(() => null);
-      throw new Error(detail?.detail || 'ROI-to-ROI correlation failed');
+      throw new Error(detail?.detail || t('ROI-to-ROI correlation failed'));
     }
     return res.json();
   }
@@ -995,7 +999,7 @@ class BackendAPI {
     world_bbox: { min: number[]; max: number[] };
   }> {
     const res = await fetchWithTimeout(`${API_BASE}/atlas/${encodeURIComponent(atlasId)}/affine`);
-    if (!res.ok) throw new Error('Failed to get atlas affine');
+    if (!res.ok) throw new Error(t('Failed to get atlas affine'));
     return res.json();
   }
 }

@@ -19,6 +19,8 @@
  * atlas volume, and the Visualize tab's region × region matrix
  * (`POST /analysis/atlas-connectivity`) is real connectivity from real data.
  */
+import { bilingual, getLang } from '../../i18n';
+import { CONNECTOME_PROVENANCE_PL, NETWORK_TEXT_PL } from './eduConnectome.pl';
 
 export interface EduHub {
   id: string;
@@ -50,10 +52,14 @@ export interface EduNetwork {
   edges: EduEdge[];
 }
 
-export const CONNECTOME_PROVENANCE =
-  'Canonical / educational — textbook anatomy from the resting-state literature, ' +
+const CONNECTOME_PROVENANCE_EN =
+  'Typical connections from the resting-state literature — ' +
   'not measured from any scan. Line thickness is a drawing weight, not a correlation. ' +
   'For real connectivity from your own data, use the Visualize tab.';
+
+/** The provenance line in the current language. */
+export const connectomeProvenance = () =>
+  getLang() === 'pl' ? CONNECTOME_PROVENANCE_PL : CONNECTOME_PROVENANCE_EN;
 
 const DMN: EduNetwork = {
   id: 'dmn',
@@ -219,7 +225,7 @@ const DORSAL_ATTENTION: EduNetwork = {
   ],
 };
 
-export const EDU_NETWORKS: EduNetwork[] = [
+const EDU_NETWORKS_EN: EduNetwork[] = [
   DMN,
   MOTOR,
   LANGUAGE,
@@ -227,6 +233,22 @@ export const EDU_NETWORKS: EduNetwork[] = [
   SALIENCE,
   DORSAL_ATTENTION,
 ];
+
+/** The same networks with the Polish words merged over the English ones. */
+const EDU_NETWORKS_PL: EduNetwork[] = EDU_NETWORKS_EN.map((n) => {
+  const tx = NETWORK_TEXT_PL[n.id];
+  if (!tx) return n;
+  return {
+    ...n,
+    name: tx.name,
+    summary: tx.summary,
+    caveat: tx.caveat,
+    hubs: n.hubs.map((h) => ({ ...h, ...(tx.hubs[h.id] ?? {}) })),
+    edges: n.edges.map((e, i) => ({ ...e, note: tx.edges[i] ?? e.note })),
+  };
+});
+
+export const EDU_NETWORKS = bilingual(EDU_NETWORKS_EN, EDU_NETWORKS_PL);
 
 export function networkById(id: string | null): EduNetwork | null {
   if (!id) return null;

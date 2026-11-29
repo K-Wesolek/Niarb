@@ -540,14 +540,47 @@ def build_confounds(
             except Exception as exc:
                 notes.append(f"Could not read the {tissue.upper()} map ({exc}).")
                 continue
-            m = prob > 0.9
-            if not m.any() or tuple(m.shape) != tuple(img.shape[:3]):
+            if tuple(prob.shape[:3]) != tuple(img.shape[:3]):
+                # Same space (MNI), different grid: carry the probability map over.
+                from nilearn.image import resample_to_img
+
+                src = nib.load(str(p))
+                prob = np.asarray(resample_to_img(
+                    src, nib.Nifti1Image(np.zeros(img.shape[:3], np.float32), img.affine),
+                    interpolation="linear", force_resample=True, copy_header=True,
+                ).dataobj, dtype=np.float32)
                 notes.append(
-                    f"The {tissue.upper()} map does not sit on this image's grid "
-                    f"(or is empty above p>0.9), so it was not used."
+                    f"The {tissue.upper()} map was resampled from {src.shape[:3]} onto this "
+                    f"run's grid {tuple(img.shape[:3])}."
+                )
+            data = np.asarray(img.dataobj, dtype=np.float32)
+            has_signal = data.mean(axis=3) > 0
+            # Erode by one voxel so the regressor is not contaminated by grey
+            # matter through partial volume (Behzadi et al., 2007) — unless that
+            # would leave too little tissue to average. On coarse EPI grids the
+            # probability rarely stays above 0.9, so the cut is relaxed step by
+            # step (and the note says which one was used).
+            from scipy.ndimage import binary_erosion
+
+            m = None
+            for cut in (0.9, 0.8, 0.7):
+                cand = (prob > cut) & has_signal
+                eroded = binary_erosion(cand, iterations=1)
+                if eroded.sum() >= 30:
+                    m = eroded
+                elif cand.sum() >= 20:
+                    m = cand
+                if m is not None:
+                    if cut < 0.9:
+                        notes.append(f"The {tissue.upper()} regressor used p>{cut:g} "
+                                     "(too few voxels above 0.9 on this grid).")
+                    break
+            if m is None:
+                notes.append(
+                    f"The {tissue.upper()} map has too few voxels above p>0.7 on "
+                    f"this run's grid, so it was not used."
                 )
                 continue
-            data = np.asarray(img.dataobj, dtype=np.float32)
             columns.append(data[m].mean(axis=0).astype(np.float64))
             names.append(f"{tissue}_mean")
             got = True
@@ -793,8 +826,18 @@ def run(
     motion_tsv: str | None = None,
     seg_paths: dict | None = None,
     progress_cb=None,
+    suffix: str = "nr",
+    add_mean: bool = True,
+    strict_censor: bool = False,
 ) -> dict:
     """Band-pass + outlier detection + removal, in one ``signal.clean`` call.
+
+    ``suffix`` tags the output (``<base>_<suffix>.nii.gz``) — the wizard runs
+    this once per denoising step with cumulative options (``cr``, ``cr_bp``,
+    ``cr_bp_sc``). ``add_mean`` adds each voxel's temporal mean back after
+    cleaning, as FSL does after its high-pass filter: detrending removes the
+    mean, and a mean-free image looks like noise in a viewer although nothing
+    is wrong with it. Correlations are unaffected by a constant.
 
     Returns ``{output_path, metrics, sidecars, changed, note, limitations,
     warnings, outliers, detection, status}``. ``detection`` holds the raw
@@ -848,11 +891,30 @@ def run(
                 np.asarray(candidate.dataobj).astype(np.uint8), candidate.affine
             )
         else:
-            warnings.append(
-                f"The supplied brain mask is {candidate.shape[:3]} but the data is "
-                f"{tuple(img.shape[:3])}; it was ignored and a mask was estimated "
-                f"from the data instead."
-            )
+            # A mask from another grid of the SAME space (e.g. the T1's MNI mask
+            # at 2 mm for a 3 mm run) is carried over by nearest-neighbour
+            # resampling, and restricted to where this run has signal.
+            from nilearn.image import resample_to_img
+
+            res = resample_to_img(candidate, nib.Nifti1Image(
+                np.zeros(img.shape[:3], np.uint8), img.affine), interpolation="nearest",
+                force_resample=True, copy_header=True)
+            m = np.asarray(res.dataobj) > 0
+            mean_sig = np.asarray(img.dataobj, dtype=np.float32).mean(axis=3)
+            m &= mean_sig > 0.1 * float(np.percentile(mean_sig[m], 90)) if m.any() else m
+            if m.sum() > 100:
+                mask_img = nib.Nifti1Image(m.astype(np.uint8), img.affine)
+                warnings.append(
+                    f"The brain mask {Path(mask_path).name} is on a different grid "
+                    f"{tuple(candidate.shape[:3])}; it was resampled onto this run's grid "
+                    f"{tuple(img.shape[:3])} and limited to voxels with signal."
+                )
+            else:
+                warnings.append(
+                    f"The supplied brain mask is {candidate.shape[:3]} but the data is "
+                    f"{tuple(img.shape[:3])} and they do not overlap; a mask was "
+                    f"estimated from the data instead."
+                )
     if mask_img is None:
         from pipelines._base import brain_mask_for
 
@@ -922,6 +984,11 @@ def run(
                 f"half the run survives. Niarb refused to scrub; look at the quality "
                 f"check and consider excluding this participant."
             )
+            if strict_censor:
+                raise DenoisingRequestError(
+                    "too_many_flagged",
+                    refusal + " Loosen the limits (for example FD 0.9 mm, std-DVARS 2.0) "
+                    "if you judge the motion acceptable, or skip scrubbing.")
             policy = "flag"
             status = "partial"
             warnings.append(refusal)
@@ -957,18 +1024,21 @@ def run(
         extrapolate=False,
     )
     Ycl = np.asarray(clean(Y, **clean_kwargs), dtype=np.float64)
+    kept_rows = np.where(~det["flagged"])[0] if sample_mask is not None else np.arange(n_t)
+    voxel_mean = Y[kept_rows].mean(axis=0)
 
     expected_out = int(len(keep_idx)) if sample_mask is not None else n_t
     _assert_timepoints("signal.clean", expected_out, int(Ycl.shape[0]))
 
     _tick(0.80, "Rebuilding the volume…")
-    out_img = unmask(Ycl.astype(np.float32), mask_img)
+    Yout = Ycl + voxel_mean[None, :] if add_mean else Ycl
+    out_img = unmask(Yout.astype(np.float32), mask_img)
     out_data = np.asarray(out_img.dataobj, dtype=np.float32)
     _assert_timepoints("unmask", expected_out, int(out_data.shape[3]))
 
     # The unmask TR defect: pixdim[4] comes back as 1.0. Write through the
     # source header so the time step survives, then prove it did.
-    out_path = output_dir / f"{base}_nr.nii.gz"
+    out_path = output_dir / f"{base}_{suffix}.nii.gz"
     save_nifti(out_data, img.affine, img.header, out_path)
     written = nib.load(str(out_path))
     written_tr = float(written.header.get_zooms()[3])
@@ -983,10 +1053,10 @@ def run(
     _tick(0.90, "Writing the outlier report…")
     sidecars = [{
         "kind": "outliers",
-        "path": write_outlier_tsv(det, output_dir / f"{base}_nr_outliers.tsv"),
+        "path": write_outlier_tsv(det, output_dir / f"{base}_{suffix}_outliers.tsv"),
     }]
     if sample_mask is not None:
-        kept_path = output_dir / f"{base}_nr_kept_frames.tsv"
+        kept_path = output_dir / f"{base}_{suffix}_kept_frames.tsv"
         kept_path.write_text(
             "kept_volume\n" + "\n".join(str(int(t)) for t in keep_idx) + "\n"
         )
@@ -995,7 +1065,7 @@ def run(
         sidecars.append({
             "kind": "confounds",
             "path": write_confounds_tsv(
-                conf_matrix, conf_names, output_dir / f"{base}_nr_confounds.tsv"
+                conf_matrix, conf_names, output_dir / f"{base}_{suffix}_confounds.tsv"
             ),
         })
 
@@ -1024,6 +1094,18 @@ def run(
 
     band_hz = [high_pass, low_pass] if bp.get("enabled") else None
     dof_lost = int(len(conf_names)) + (int(len(flagged_idx)) if sample_mask is not None else 0)
+    # Temporal degrees of freedom left (Pruim et al., 2015; Parkes et al., 2018):
+    # every regressor and every censored volume costs one, and a band-pass keeps
+    # only the fraction 2·TR·(f_hi − f_lo) of the spectrum.
+    n_kept = int(out_data.shape[3])
+    band_fraction = 1.0
+    if bp.get("enabled") and (low_pass or high_pass):
+        nyq = 0.5 / tr
+        hi = min(float(low_pass or nyq), nyq)
+        lo = max(float(high_pass or 0.0), 0.0)
+        band_fraction = max(0.0, min(1.0, (hi - lo) / nyq))
+    tdof = max(0.0, (n_kept - len(conf_names) - (1 if bp.get("detrend", True) else 0))
+               * band_fraction)
     metrics = {
         "n_volumes": n_t,
         "n_volumes_out": int(out_data.shape[3]),
@@ -1043,6 +1125,9 @@ def run(
         "confound_columns": conf_names,
         "variance_reduction_pct": variance_reduction,
         "dof_lost": dof_lost,
+        "band_fraction": round(band_fraction, 4),
+        "tdof_remaining": round(tdof, 1),
+        "clean_minutes": round(n_kept * tr / 60.0, 2),
         "tsnr_before": round(_tsnr(Y), 3),
         "tsnr_after": round(_tsnr(Ycl), 3),
         "tsnr_note": (

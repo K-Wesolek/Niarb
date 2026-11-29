@@ -44,6 +44,7 @@ async def session_current():
     return {
         "session_id": s.session_id,
         "started_at": s.started_at,
+        "home": s.home,
         "action_count": len(s.actions),
         "data_op_count": int(s.data_op_count),
         "ui_count": int(s.ui_count),
@@ -186,3 +187,60 @@ async def session_reset():
     if s is None:
         raise HTTPException(status_code=503, detail="Session unavailable")
     return {"session_id": s.session_id, "started_at": s.started_at}
+
+
+# ===== Results report (HTML) =====
+
+@router.get("/session/report.html")
+async def session_report_html(sections: str = "pipeline,record,code"):
+    """The project's results report as one self-contained HTML file."""
+    from reproducibility.report import to_html
+
+    s = get_current_session()
+    if s is None:
+        raise HTTPException(status_code=503, detail="Session unavailable")
+    want = {x for x in sections.split(",") if x}
+    body = to_html(s, want or None)
+    return Response(content=body, media_type="text/html",
+                    headers={"Content-Disposition": 'attachment; filename="niarb-report.html"'})
+
+
+@router.post("/session/report/write")
+async def session_report_write(body: dict | None = None):
+    """Write the report (and notebook, script, log) into the project folder now.
+
+    Without an open project they go to ``<DATA_DIR>/exports/<date>/``.
+    """
+    import asyncio
+    from datetime import datetime
+    from pathlib import Path as _P
+
+    from reproducibility import codegen
+    from reproducibility.report import to_html
+    from api.core import EXPORT_DIR, _register_output_root
+
+    s = get_current_session()
+    if s is None:
+        raise HTTPException(status_code=503, detail="Session unavailable")
+    want = {x for x in str((body or {}).get("sections") or "pipeline,record,code").split(",") if x}
+    out = (_P(s.home) / "report") if s.home else (EXPORT_DIR / datetime.now().strftime("%Y-%m-%d_%H%M"))
+
+    def _write():
+        out.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        files = {
+            "report": out / f"niarb-report-{stamp}.html",
+            "notebook": out / "notebook.ipynb",
+            "script": out / "script.py",
+            "log": out / "log.md",
+        }
+        files["report"].write_text(to_html(s, want or None), encoding="utf-8")
+        files["notebook"].write_text(json.dumps(codegen.to_notebook(s), indent=1,
+                                                ensure_ascii=False), encoding="utf-8")
+        files["script"].write_text(codegen.to_script(s), encoding="utf-8")
+        files["log"].write_text(codegen.to_markdown(s), encoding="utf-8")
+        return {k: {"path": str(v), "size": v.stat().st_size} for k, v in files.items()}
+
+    files = await asyncio.to_thread(_write)
+    _register_output_root(out)
+    return {"folder": str(out), "files": files}

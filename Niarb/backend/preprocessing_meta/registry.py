@@ -55,7 +55,7 @@ STEP_SPECS: dict[str, dict] = {
         "requires_4d": False,
         "status_for": {STRUCTURAL: RECOMMENDED, FMRI_4D: ALLOWED},
         "reason_not_applicable": "",
-        "default_params": {"sigma_mm": 40.0, "save_field": True},
+        "default_params": {"sigma_mm": 25.0, "save_field": True},
         "why": "Removes low-frequency intensity inhomogeneity; most impactful "
                "on structural images.",
         "order_hint": 10,
@@ -73,14 +73,14 @@ STEP_SPECS: dict[str, dict] = {
     },
     "motion_correction": {
         "id": "motion_correction",
-        "label": "Realign & Unwarp (head motion)",
+        "label": "Realignment (head motion)",
         "applies_to": [FMRI_4D],
         "requires_4d": True,
         "status_for": {STRUCTURAL: NOT_APPLICABLE, FMRI_4D: RECOMMENDED},
         "reason_not_applicable": _4D_ONLY_REASON,
         "default_params": {
             "reference_volume": "mean",
-            "smoothing_sigma_vox": 1.0,
+            "smoothing_sigma_mm": 2.0,
             "interpolation_order": 3,
         },
         "why": "Realigns volumes across time to correct head motion, and writes "

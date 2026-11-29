@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { SessionAction } from '../../types';
 import { api } from '../../services/api';
 import { swapAt } from './notebookOrder';
+import { t } from '../../i18n';
 
 /**
  * Loads and edits the recorded session (TASKS P3-5/P3-6).
@@ -47,7 +48,7 @@ export function useSessionFeed(connected: boolean, pollMs = 5000): SessionFeed {
       setRemoved(rm);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not read the session');
+      setError(e instanceof Error ? e.message : t('Could not read the session'));
     } finally {
       setLoading(false);
     }
@@ -72,7 +73,7 @@ export function useSessionFeed(connected: boolean, pollMs = 5000): SessionFeed {
       await refresh();
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Reorder failed');
+      setError(e instanceof Error ? e.message : t('Reorder failed'));
       // The backend rejects a bad permutation without changing anything, so
       // refetching restores exactly what is really recorded.
       await refresh();
@@ -88,7 +89,7 @@ export function useSessionFeed(connected: boolean, pollMs = 5000): SessionFeed {
       await refresh();
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not hide that block');
+      setError(e instanceof Error ? e.message : t('Could not hide that block'));
     } finally {
       setBusy(null);
     }
@@ -101,7 +102,7 @@ export function useSessionFeed(connected: boolean, pollMs = 5000): SessionFeed {
       await refresh();
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not restore that block');
+      setError(e instanceof Error ? e.message : t('Could not restore that block'));
     } finally {
       setBusy(null);
     }

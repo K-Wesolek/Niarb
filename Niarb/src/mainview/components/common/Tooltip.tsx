@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { HelpCircle } from 'lucide-react';
+import { t } from '../../i18n';
 
 interface TooltipProps {
   content: string;
@@ -24,11 +25,18 @@ export function Tooltip({ content, children, position = 'top' }: TooltipProps) {
       ref={ref}
       onMouseEnter={() => setVisible(true)}
       onMouseLeave={() => setVisible(false)}
+      onFocus={() => setVisible(true)}
+      onBlur={() => setVisible(false)}
     >
-      {children || <HelpCircle size={16} className="text-ink-muted cursor-help" />}
+      {children || (
+        <span tabIndex={0} role="button" aria-label={content} className="inline-flex rounded-full">
+          <HelpCircle size={16} className="text-ink-muted cursor-help" />
+        </span>
+      )}
       {visible && (
         <div
-          className={`absolute z-50 px-3 py-2 text-sm text-white bg-viewer-bg rounded-lg shadow-lg max-w-xs whitespace-normal ${positionClasses[position]}`}
+          role="tooltip"
+          className={`absolute z-50 w-max px-3 py-2 text-sm text-white bg-viewer-bg rounded-lg shadow-lg max-w-xs whitespace-normal ${positionClasses[position]}`}
         >
           {content}
           <div
@@ -67,7 +75,7 @@ export function InfoCard({ title, description, learnMore }: InfoCardProps) {
                 onClick={() => setExpanded(!expanded)}
                 className="text-sm text-accent hover:text-accent mt-2 font-medium"
               >
-                {expanded ? 'Show less' : 'Learn more'}
+                {expanded ? t('Show less') : t('Learn more')}
               </button>
               {expanded && (
                 <p className="text-sm text-accent mt-2 bg-surface-3 p-3 rounded">

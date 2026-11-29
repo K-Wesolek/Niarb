@@ -132,6 +132,21 @@ if [ "$port" != "$want_port" ]; then
 fi
 url="http://127.0.0.1:$port"
 
+# ----- window mode: the window owns the engine -----------------------------
+# Electron opens a splash at once, starts the engine itself, waits for it,
+# restarts it if it fails, and stops it when the window closes. A double-click
+# therefore shows something within a second, and a second double-click only
+# brings the existing window forward (single-instance lock in main.js).
+if [ "$ui_mode" = "window" ] && [ -x "$ELECTRON" ]; then
+	export NIARB_PORT="$port" NIARB_URL="$url" NIARB_PY="$PY" NIARB_SERVER="$BACKEND"
+	export NIARB_LOG_DIR="$HOME/.niarb/logs"
+	mkdir -p "$NIARB_LOG_DIR"
+	cd "$LIB/backend"
+	# --no-sandbox: chrome-sandbox has to be setuid root, which nothing inside a
+	# read-only AppImage can be (the .deb sets it and drops this flag).
+	exec "$ELECTRON" ${NIARB_ELECTRON_FLAGS:---no-sandbox}
+fi
+
 # ----- start the backend -------------------------------------------------
 export NIARB_PORT="$port"
 cd "$LIB/backend"
@@ -182,15 +197,6 @@ open_in_browser() {
 
 case "$ui_mode" in
 window)
-	if [ -x "$ELECTRON" ]; then
-		# --no-sandbox: chrome-sandbox has to be setuid root, which nothing
-		# inside a read-only AppImage can be, and Ubuntu 24.04's AppArmor
-		# blocks the unprivileged-user-namespace alternative. The window only
-		# ever loads this machine's own backend over loopback.
-		NIARB_URL="$url" "$ELECTRON" --no-sandbox
-		# The window is the app: closing it stops the backend (EXIT trap).
-		exit 0
-	fi
 	echo "Niarb: bundled window missing — falling back to the browser." >&2
 	open_in_browser
 	;;

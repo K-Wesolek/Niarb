@@ -1,4 +1,4 @@
-"""System routes: health, the progress WebSocket, native folder/file pickers,
+"""System routes: health, native folder/file pickers,
 and the bundled MNI152 template.
 """
 from __future__ import annotations
@@ -9,88 +9,31 @@ import os
 import subprocess
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from api.core import (
     logger,
     DATA_DIR,
-    ws_connections,
-    broadcast_progress,
     _register_output_root,
+    _path_allowed,
 )
 
 router = APIRouter()
-
-# ===== WebSocket =====
-
-@router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    ws_connections.append(websocket)
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        if websocket in ws_connections:
-            ws_connections.remove(websocket)
-    except Exception:
-        if websocket in ws_connections:
-            ws_connections.remove(websocket)
-
-
-async def broadcast_progress(task_id: str, step: str, progress: float, message: str):
-    """Send progress update to all connected WebSocket clients."""
-    data = json.dumps({
-        "type": "progress",
-        "taskId": task_id,
-        "step": step,
-        "progress": progress,
-        "message": message,
-    })
-    dead: list[WebSocket] = []
-    for ws in ws_connections:
-        try:
-            await ws.send_text(data)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        if ws in ws_connections:
-            ws_connections.remove(ws)
-
 
 # ===== Health Check =====
 
 @router.get("/health")
 async def health_check():
-    """Check backend health and available tools."""
+    """Is the analysis engine up? Niarb needs nothing outside itself, so
+    there is nothing else to report (no FSL/SPM/GPU detection: Niarb uses none
+    of them)."""
     import platform
-
-    # Check FSL
-    fsl_available = os.path.exists(os.environ.get("FSLDIR", "/usr/local/fsl"))
-
-    # Check SPM (via MATLAB or standalone)
-    spm_available = False
-    try:
-        import nipype.interfaces.spm as spm
-        spm_available = True
-    except Exception:
-        pass
-
-    # Check GPU
-    gpu_available = False
-    try:
-        import torch
-        gpu_available = torch.cuda.is_available()
-    except Exception:
-        pass
 
     return {
         "status": "ok",
         "python_version": platform.python_version(),
-        "fsl_available": fsl_available,
-        "spm_available": spm_available,
-        "gpu_available": gpu_available,
+        "version": os.environ.get("NIARB_VERSION", "1.0.0"),
     }
 
 
@@ -98,39 +41,77 @@ async def health_check():
 
 @router.post("/open-folder")
 async def open_folder(config: dict):
-    """Open a folder in the system file manager."""
-    import subprocess
+    """Show a folder — or a file, selected — in the system file manager.
+
+    Only paths Niarb may read (its data folder, open projects, loaded files).
+    """
     import platform
+    from urllib.parse import quote
 
     folder_path = config.get("path", "")
     if not folder_path:
         raise HTTPException(status_code=400, detail="path required")
-
     resolved = Path(folder_path).resolve()
-    # Only allow opening folders inside our data directory
-    if not str(resolved).startswith(str(DATA_DIR.resolve())):
-        raise HTTPException(status_code=403, detail="Access denied: path outside data directory")
-
+    if not (resolved.is_relative_to(DATA_DIR.resolve())):
+        _path_allowed(str(resolved))
     if not resolved.exists():
-        # Try parent directory if the path is a file
         resolved = resolved.parent
         if not resolved.exists():
             raise HTTPException(status_code=404, detail="Folder not found")
 
-    try:
+    def _show() -> bool:
         system = platform.system()
         if system == "Linux":
-            subprocess.Popen(["xdg-open", str(resolved)])
-        elif system == "Darwin":
-            subprocess.Popen(["open", str(resolved)])
-        elif system == "Windows":
-            subprocess.Popen(["explorer", str(resolved)])
-        else:
-            return {"opened": False, "path": str(resolved), "message": "Unsupported platform"}
-        return {"opened": True, "path": str(resolved)}
+            if resolved.is_file():
+                # freedesktop FileManager1.ShowItems: Files, Nemo, Dolphin, Caja…
+                uri = "file://" + quote(str(resolved))
+                try:
+                    r = subprocess.run(
+                        ["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
+                         "--object-path", "/org/freedesktop/FileManager1",
+                         "--method", "org.freedesktop.FileManager1.ShowItems", f"['{uri}']", ""],
+                        capture_output=True, timeout=5)
+                    if r.returncode == 0:
+                        return True
+                except Exception:
+                    pass
+                target = resolved.parent
+            else:
+                target = resolved
+            subprocess.Popen(["xdg-open", str(target)])
+            return True
+        if system == "Darwin":
+            subprocess.Popen(["open", "-R", str(resolved)] if resolved.is_file() else ["open", str(resolved)])
+            return True
+        if system == "Windows":
+            subprocess.Popen(["explorer", f"/select,{resolved}"] if resolved.is_file() else ["explorer", str(resolved)])
+            return True
+        return False
+
+    try:
+        ok = await asyncio.to_thread(_show)
+        return {"opened": ok, "path": str(resolved)}
     except Exception as e:
         logger.error(f"Failed to open folder: {e}")
         return {"opened": False, "path": str(resolved), "message": str(e)}
+
+
+@router.post("/open-file")
+async def open_file(config: dict):
+    """Open a report Niarb wrote (HTML/PDF/Markdown/PNG) with the system's
+    default application — the browser for an HTML report."""
+    import platform
+
+    p = Path(str((config or {}).get("path", ""))).resolve()
+    if not p.is_relative_to(DATA_DIR.resolve()):
+        _path_allowed(str(p))
+    if not p.is_file() or p.suffix.lower() not in {".html", ".pdf", ".md", ".png", ".ipynb", ".py"}:
+        raise HTTPException(status_code=400, detail="Only reports and figures Niarb wrote can be opened.")
+    opener = {"Linux": ["xdg-open"], "Darwin": ["open"]}.get(platform.system())
+    if not opener:
+        return {"opened": False, "path": str(p)}
+    subprocess.Popen([*opener, str(p)])
+    return {"opened": True, "path": str(p)}
 
 
 @router.post("/pick-folder")
@@ -189,6 +170,46 @@ async def pick_folder():
     return {"picked": False}
 
 
+@router.post("/pick-files")
+async def pick_files():
+    """Native multi-file chooser for scans. Files are opened in place: their
+    folders become readable, nothing is copied."""
+    import platform
+
+    def _run() -> list[str]:
+        try:
+            if platform.system() == "Linux":
+                proc = subprocess.run(
+                    ["zenity", "--file-selection", "--multiple", "--separator=\n",
+                     "--title=Open scans (NIfTI)",
+                     "--file-filter=NIfTI | *.nii *.nii.gz", "--file-filter=All files | *"],
+                    capture_output=True, text=True, timeout=600)
+                if proc.returncode == 0:
+                    return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+            elif platform.system() == "Darwin":
+                proc = subprocess.run(
+                    ["osascript", "-e",
+                     'set fs to choose file with prompt "Open scans" with multiple selections allowed\n'
+                     'set out to ""\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\n'
+                     'end repeat\nreturn out'], capture_output=True, text=True, timeout=600)
+                if proc.returncode == 0:
+                    return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        except FileNotFoundError:
+            logger.info("pick-files: no native dialog binary available")
+        except Exception as e:
+            logger.warning(f"pick-files failed: {e}")
+        return []
+
+    paths = await asyncio.to_thread(_run)
+    out = []
+    for pth in paths:
+        r = Path(pth).resolve()
+        if r.is_file() and r.name.endswith((".nii", ".nii.gz")):
+            _register_output_root(r)  # the file itself, not its whole folder
+            out.append(str(r))
+    return {"picked": bool(out), "paths": out}
+
+
 @router.post("/pick-file")
 async def pick_file():
     """Open a native file chooser and return the selected NIfTI path.
@@ -243,8 +264,8 @@ async def pick_file():
     path = await asyncio.to_thread(_run)
     if path:
         resolved = Path(path).resolve()
-        # Whitelist the containing folder so /file/nifti can serve it.
-        _register_output_root(resolved.parent)
+        # Whitelist the chosen file only (not its folder) so /file/nifti can serve it.
+        _register_output_root(resolved)
         return {"picked": True, "path": str(resolved)}
     return {"picked": False}
 
@@ -312,6 +333,8 @@ async def get_mni152_template_info():
 # the tools we actually describe are permitted, https only.
 
 ALLOWED_LINK_HOSTS: frozenset[str] = frozenset({
+    # dcm2niix
+    "github.com",
     # FSL
     "fsl.fmrib.ox.ac.uk",
     # SPM

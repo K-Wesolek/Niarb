@@ -18,6 +18,7 @@ import type { StepConfig } from './stepCatalog';
 import type { QcMeta } from './QcPanel';
 import { StepQcBox } from './StepQcBox';
 import { BrainMaskEditor } from './BrainMaskEditor';
+import { t, tb } from '../../i18n';
 
 export type StepInfo = {
   id: string;
@@ -111,16 +112,16 @@ export function StepCard({
               <span className="font-medium text-ink text-sm">{step.name}</span>
               {statusIcon(result?.status)}
               {isRecommended && !result && (
-                <span className="text-[10px] bg-accent-soft text-accent border border-accent rounded px-1.5 py-0.5 font-medium uppercase tracking-wide">
-                  Recommended
+                <span className="text-[11px] bg-accent-soft text-accent border border-accent rounded px-1.5 py-0.5 font-medium uppercase tracking-wide">
+                  {t('Recommended')}
                 </span>
               )}
               {notApplicable && (
                 <span
-                  className="text-[10px] bg-surface-3 text-ink-muted border border-line rounded px-1.5 py-0.5 inline-flex items-center gap-1"
+                  className="text-[11px] bg-surface-3 text-ink-muted border border-line rounded px-1.5 py-0.5 inline-flex items-center gap-1"
                   title={info?.reason}
                 >
-                  <Ban size={10} /> N/A for this data
+                  <Ban size={10} /> {t('N/A for this data')}
                 </span>
               )}
             </div>
@@ -134,7 +135,7 @@ export function StepCard({
           <button
             onClick={onPreview}
             className="p-1.5 text-ink-muted hover:text-accent hover:bg-accent-soft rounded-lg"
-            title="Show before/after preview"
+            title={t('Show before/after preview')}
           >
             <ImageIcon size={16} />
           </button>
@@ -142,7 +143,7 @@ export function StepCard({
         <button
           onClick={onExpand}
           className={`p-1.5 rounded-lg ${expanded ? 'text-accent' : 'text-ink-muted hover:text-ink'}`}
-          title="Why run this step, and its parameters"
+          title={t('Why run this step, and its parameters')}
         >
           <Info size={16} />
         </button>
@@ -157,7 +158,7 @@ export function StepCard({
               style={{ width: `${Math.max(5, (result.progress || 0) * 100)}%` }}
             />
           </div>
-          <p className="text-xs text-ink-muted mt-1">{result.message}</p>
+          <p className="text-xs text-ink-muted mt-1">{tb(result.message)}</p>
         </div>
       )}
 
@@ -167,7 +168,7 @@ export function StepCard({
             <p className="text-xs text-signal-pos leading-relaxed">{step.whatHappened}</p>
             {result.note && (
               <p className="text-xs text-signal-pos leading-relaxed opacity-90 border-t border-signal-pos/30 pt-1.5">
-                {result.note}
+                {tb(result.note)}
               </p>
             )}
           </div>
@@ -175,25 +176,25 @@ export function StepCard({
             <div className="bg-surface p-2 rounded text-xs text-ink-muted flex items-center gap-2">
               <CheckCircle2 size={13} className="text-signal-pos flex-shrink-0" />
               <span>
-                Data verifiably changed &mdash; <code className="text-ink">{result.changed.metric}</code> ={' '}
-                {typeof result.changed.value === 'number' ? result.changed.value.toFixed(4) : 'n/a'}
+                {t('Data verifiably changed —')}{' '}<code className="text-ink">{result.changed.metric}</code> ={' '}
+                {typeof result.changed.value === 'number' ? result.changed.value.toFixed(4) : t('n/a')}
               </span>
             </div>
           )}
           {result.reportOnly && (
             <div className="bg-surface p-2 rounded text-xs text-ink-muted">
-              Report only &mdash; this step measured your data and wrote no new file.
+              {t('Report only — this step measured your data and wrote no new file.')}
             </div>
           )}
           {result.sidecars && result.sidecars.length > 0 && (
             <div className="bg-surface p-2 rounded text-xs text-ink-muted space-y-1">
               <div className="flex items-center gap-1.5 font-medium text-ink">
-                <FileText size={13} /> Extra files written
+                <FileText size={13} /> {t('Extra files written')}
               </div>
               {result.sidecars.map((sc) => (
                 <div key={sc.path} className="flex items-center gap-2">
-                  <span className="text-[10px] uppercase tracking-wide bg-surface-3 px-1.5 py-0.5 rounded">
-                    {sc.tissue ? `${sc.kind} · ${sc.tissue}` : sc.kind}
+                  <span className="text-[11px] uppercase tracking-wide bg-surface-3 px-1.5 py-0.5 rounded">
+                    {sc.tissue ? `${tb(sc.kind)} · ${sc.tissue}` : tb(sc.kind)}
                   </span>
                   <code className="text-[11px] break-all text-ink-muted">{sc.path}</code>
                 </div>
@@ -203,11 +204,11 @@ export function StepCard({
           {result.limitations && result.limitations.length > 0 && (
             <div className="bg-signal-warn-soft border border-signal-warn p-2 rounded text-xs text-signal-warn">
               <div className="flex items-center gap-1.5 font-medium mb-1">
-                <AlertTriangle size={13} /> What this step cannot do
+                <AlertTriangle size={13} /> {t('What this step cannot do')}
               </div>
               <ul className="list-disc pl-4 space-y-0.5">
                 {result.limitations.map((l) => (
-                  <li key={l}>{l}</li>
+                  <li key={l}>{tb(l)}</li>
                 ))}
               </ul>
             </div>
@@ -228,17 +229,17 @@ export function StepCard({
           )}
           {result.outputPath && (
             <div className="bg-surface p-2 rounded text-xs text-ink-muted flex items-center gap-2 flex-wrap">
-              <strong>Saved to:</strong>
+              <strong>{t('Saved to:')}</strong>
               <code className="text-ink bg-surface-3 px-1.5 py-0.5 rounded text-[11px] break-all flex-1 min-w-0">
                 {result.outputPath}
               </code>
               {onAddToVisualization && (
                 <button
                   onClick={() => onAddToVisualization(result.outputPath!)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 whitespace-nowrap"
-                  title="Open this output in the viewer right away"
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-accent text-on-accent text-xs font-medium hover:opacity-90 whitespace-nowrap"
+                  title={t('Open this output in the viewer right away')}
                 >
-                  <Eye size={13} /> Add to visualisation
+                  <Eye size={13} /> {t('Add to visualisation')}
                 </button>
               )}
             </div>
@@ -248,7 +249,7 @@ export function StepCard({
 
       {result?.status === 'failed' && (
         <div className="px-3 pb-2">
-          <div className="bg-signal-neg-soft p-2 rounded text-xs text-signal-neg">{result.message}</div>
+          <div className="bg-signal-neg-soft p-2 rounded text-xs text-signal-neg">{tb(result.message)}</div>
         </div>
       )}
 
@@ -257,9 +258,9 @@ export function StepCard({
           <div className="bg-signal-warn-soft border border-signal-warn p-2 rounded text-xs text-signal-warn flex items-start gap-2">
             <SkipForward size={14} className="flex-shrink-0 mt-0.5" />
             <div>
-              <strong>Skipped.</strong>{' '}
-              {result.skipReason ||
-                'This step does not apply to the current data type — the pipeline continued with the remaining steps.'}
+              <strong>{t('Skipped.')}</strong>{' '}
+              {tb(result.skipReason) ||
+                t('This step does not apply to the current data type — the pipeline continued with the remaining steps.')}
             </div>
           </div>
         </div>
@@ -272,7 +273,7 @@ export function StepCard({
         checked={qcChecked}
         disabled={isRunning || notApplicable}
         disabledReason={
-          notApplicable ? 'This step cannot run on the current data, so there is nothing to check.' : undefined
+          notApplicable ? t('This step cannot run on the current data, so there is nothing to check.') : undefined
         }
         onChange={onQcChange}
         result={qcResult}
@@ -297,14 +298,14 @@ export function StepCard({
             <p className="text-xs text-accent leading-relaxed">{step.whyExplanation}</p>
             {step.timeNote && (
               <p className="text-xs text-accent flex items-center gap-1.5">
-                <Clock size={12} /> <strong>How long it takes:</strong> {step.timeNote}
+                <Clock size={12} /> <strong>{t('How long it takes:')}</strong> {step.timeNote}
               </p>
             )}
           </div>
           {step.limitations && step.limitations.length > 0 && (
             <div className="mb-2 p-3 bg-surface rounded-lg border border-line">
               <p className="text-xs font-medium text-ink mb-1 flex items-center gap-1.5">
-                <AlertTriangle size={12} className="text-signal-warn" /> Honest limits of this step
+                <AlertTriangle size={12} className="text-signal-warn" /> {t('Honest limits of this step')}
               </p>
               <ul className="list-disc pl-4 space-y-0.5 text-xs text-ink-muted">
                 {step.limitations.map((l) => (
@@ -369,7 +370,7 @@ export function StepCard({
                 </div>
               ))}
               <ParamTable
-                title="Parameters"
+                title={t('Parameters')}
                 params={Object.fromEntries(
                   Object.entries(params).map(([k, v]) => [
                     k,

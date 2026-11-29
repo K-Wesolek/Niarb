@@ -32,6 +32,11 @@ import {
 } from '../../stores/overlayStore';
 import type { LayerKind, PanelId } from '../../stores/overlayStore';
 import { ensureVolume } from '../../services/sessionRestore';
+import { useWorkflowStore } from '../../stores/workflowStore';
+import { openInViewer } from '../wizard/viewerBridge';
+import { LocationPanel } from './LocationPanel';
+import { affineOf, type Vec3 } from './voxelSpace';
+import { t, tb } from '../../i18n';
 
 const EMPTY_CROSSHAIR: PanelCrosshair = { x: 0, y: 0, z: 0, values: {} };
 
@@ -45,6 +50,15 @@ const basenameOf = (path: string) => path.split(/[\\/]/).pop() || path;
  * panels act on whichever panel is selected in the sidebar. No page header:
  * every pixel of height goes to the brain.
  */
+function ToolGroup({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return (
+    <div role="group" aria-label={label} data-tour={`viz-${id}`} className="flex items-center gap-1.5">
+      <span className="hidden xl:inline text-[11px] uppercase tracking-wide text-ink-muted">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 export function VisualizationPage() {
   const {
     activeVolume,
@@ -126,7 +140,7 @@ export function VisualizationPage() {
       const volume = await ensureVolume(id);
       setOpeningFile(null);
       if (volume) setActiveVolume(volume, id);
-      else addNotification('error', 'That file could not be opened — is the backend running?');
+      else addNotification('error', t('That file could not be opened — is the analysis engine running?'));
     },
     [setActiveVolume, addNotification],
   );
@@ -210,6 +224,12 @@ export function VisualizationPage() {
     for (const f of sessionFiles) {
       if (f.serverPath) push(f.serverPath, f.name, 'preprocessed');
     }
+    const wfView = useWorkflowStore.getState().view;
+    for (const [name, a] of Object.entries(wfView?.artifacts ?? {})) {
+      if (!a.exists) continue;
+      const kind: LayerKind = name.includes('mask') ? 'mask' : name.startsWith('seg_') ? 'segmentation' : 'preprocessed';
+      push(a.path, `${a.label}: ${basenameOf(a.path)}`, kind);
+    }
     for (const r of preprocessingResults || []) {
       if (r.outputPath) {
         push(r.outputPath, `${r.step}: ${basenameOf(r.outputPath)}`, 'preprocessed');
@@ -243,7 +263,7 @@ export function VisualizationPage() {
       addLayer('A', {
         kind: 'statmap',
         name,
-        label: basenameOf(serverPath) || 'stat map',
+        label: basenameOf(serverPath) || t('stat map'),
         source,
         visible: true,
         ...defaults,
@@ -316,30 +336,48 @@ export function VisualizationPage() {
   }, [activeVolume, viewerState, updateViewerState, panelCount, setPanelCount]);
 
   if (!activeVolume) {
+    const arts = useWorkflowStore.getState().view?.artifacts ?? {};
+    const projectScans = (['bold_nr', 'bold_sm', 'bold_mni', 't1_mni', 't1_brain', 'bold', 't1'] as const)
+      .map((k) => arts[k])
+      .filter((a): a is NonNullable<typeof a> => !!a?.exists)
+      .slice(0, 4);
     return (
       <div className="flex-1 flex items-center justify-center bg-surface">
         <div className="max-w-md text-center px-6">
           {restoring ? (
             <>
               <Loader2 size={40} className="mx-auto text-accent mb-4 animate-spin" />
-              <h3 className="text-lg font-medium text-ink mb-1">Restoring your session…</h3>
+              <h3 className="text-lg font-medium text-ink mb-1">{t('Restoring your session…')}</h3>
               <p className="text-sm text-ink-muted">
-                Re-opening the scans you had loaded from the backend.
+                {t('Re-opening the scans you had loaded from the backend.')}
               </p>
             </>
           ) : (
             <>
               <Brain size={56} className="mx-auto text-ink-muted mb-5" />
-              <h3 className="text-xl font-medium text-ink mb-2">No data loaded</h3>
+              <h3 className="text-xl font-medium text-ink mb-2">{t('No data loaded')}</h3>
               <p className="text-ink-muted mb-6">
-                Load a scan or a bundled dataset on the Setup page to start exploring.
+                {projectScans.length
+                  ? t('Open one of the project’s scans, or load another one in Setup.')
+                  : t('Load a scan or a bundled dataset on the Setup page to start exploring.')}
               </p>
+              {projectScans.length > 0 && (
+                <div className="mb-5 flex flex-col gap-2">
+                  {projectScans.map((a) => (
+                    <button key={a.path} onClick={() => void openInViewer(a.path, a.step)}
+                      className="rounded-lg border border-line bg-surface-2 px-4 py-2 text-left text-sm text-ink hover:bg-surface-3">
+                      <span className="block font-medium">{a.label}</span>
+                      <span className="block truncate font-mono text-xs text-ink-muted">{basenameOf(a.path)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 onClick={() => setCurrentPage('upload')}
-                className="inline-flex items-center gap-2 px-6 py-3 bg-accent text-white rounded-lg hover:bg-accent transition-colors"
+                className="inline-flex items-center gap-2 px-6 py-3 bg-accent text-on-accent rounded-lg hover:opacity-90 transition-colors"
               >
                 <ArrowLeft size={18} />
-                Go to Setup
+                {t('Go to Setup')}
               </button>
             </>
           )}
@@ -359,14 +397,21 @@ export function VisualizationPage() {
   const viewerMode = viewerState.mode === '2d3d' ? '2d3d' : '2d';
   const canConnect = is4D && Boolean(fileA?.serverPath);
   const connectivityOpen = showConnectivity && canConnect;
+  const wfArtifacts = useWorkflowStore.getState().view?.artifacts ?? {};
+  const bestRun = (['bold_nr', 'bold_sm', 'bold_mni', 'bold_mc', 'bold'] as const)
+    .map((k) => (wfArtifacts[k]?.exists ? { path: wfArtifacts[k].path, step: wfArtifacts[k].step, label: wfArtifacts[k].label } : null))
+    .find(Boolean) ?? null;
+  const looksMni = /_norm|mni/i.test(fileA?.name ?? '')
+    || ['91,109,91', '182,218,182', '61,73,61', '45,54,45'].includes(activeVolume.shape.join(','));
 
   const modeButton = (mode: '2d' | '2d3d', label: string, hint: string, icon?: React.ReactNode) => (
     <button
       onClick={() => updateViewerState({ mode })}
       title={hint}
       className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium ${
-        viewerMode === mode ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted hover:bg-surface-3'
+        viewerMode === mode ? 'bg-accent text-on-accent' : 'bg-surface-2 text-ink hover:bg-surface-3'
       }`}
+      aria-pressed={viewerMode === mode}
     >
       {icon}
       {label}
@@ -386,97 +431,47 @@ export function VisualizationPage() {
             {is4D && ` × ${activeVolume.timepoints}t`}
           </span>
           <span className="hidden lg:inline">
-            {activeVolume.header.pixDims.slice(1, 4).map((d) => d.toFixed(1)).join(' × ')} mm
+            {activeVolume.header.pixDims.slice(1, 4).map((d) => d.toFixed(1)).join(' × ')} {t('mm')}
           </span>
           {openingFile && <Loader2 size={13} className="animate-spin text-accent" />}
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* 2D, or 2D plus a 3D render (CLAUDE.md §4.3) */}
-          <div className="flex items-center rounded-lg border border-line overflow-hidden">
-            {modeButton('2d', '2D', 'Orthogonal slices only (key 1)')}
-            {modeButton('2d3d', '2D + 3D', 'Slices plus a 3D render of the same layers (key 2)', <Box size={12} />)}
-          </div>
-
-          {/* One panel or two */}
-          <div className="flex items-center rounded-lg border border-line overflow-hidden">
-            <button
-              onClick={() => setPanelCount(1)}
-              className={`px-2 py-1.5 ${
-                panelCount === 1 ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted'
-              }`}
-              title="One panel"
-            >
-              <Square size={14} />
-            </button>
-            <button
-              onClick={() => setPanelCount(2)}
-              className={`px-2 py-1.5 ${
-                panelCount === 2 ? 'bg-accent text-white' : 'bg-surface-2 text-ink-muted'
-              }`}
-              title="Two panels, side by side — compare two files or two subjects"
-            >
-              <Columns2 size={14} />
-            </button>
-          </div>
-
-          {panelCount === 2 && (
-            <button
-              onClick={() => setLinkCrosshairs(!linkCrosshairs)}
-              className={`p-1.5 border rounded-lg transition-colors ${
-                linkCrosshairs
-                  ? 'text-accent bg-accent-soft border-accent'
-                  : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
-              }`}
-              title="Link the crosshairs — panel B follows panel A in MNI millimetres"
-            >
-              <Link2 size={14} />
-            </button>
-          )}
-
-          <button
-            onClick={() => setShowConnectivity(!showConnectivity)}
-            disabled={!canConnect}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border rounded-lg transition-colors disabled:opacity-40 ${
-              connectivityOpen
-                ? 'text-accent bg-accent-soft border-accent'
-                : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
-            }`}
-            title={
-              canConnect
-                ? 'Seed maps and voxel-to-voxel correlation'
-                : 'Functional connectivity needs a 4D fMRI file open in panel A'
-            }
-          >
-            <Activity size={13} /> Connectivity
-          </button>
-
-          <button
-            onClick={() => setShowControls(!showControls)}
-            className={`p-1.5 border rounded-lg transition-colors ${
-              showControls
-                ? 'text-accent bg-accent-soft border-accent'
-                : 'text-ink-muted bg-surface-2 border-line hover:bg-surface-3'
-            }`}
-            title="Toggle the side panel"
-          >
-            <Settings size={16} />
-          </button>
-
-          <button
-            onClick={() => setIsFullscreen(!isFullscreen)}
-            className="p-1.5 text-ink-muted bg-surface-2 border border-line rounded-lg hover:bg-surface-3 transition-colors"
-            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-          >
-            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
-
+        <div className="flex items-center gap-3">
+          <ToolGroup id="layout" label={t('Layout')}>
+            <div className="flex items-center rounded-lg border border-line overflow-hidden">
+              <button onClick={() => setPanelCount(1)} aria-pressed={panelCount === 1} aria-label={t('One panel')}
+                className={`px-2 py-1.5 ${panelCount === 1 ? 'bg-accent text-on-accent' : 'bg-surface-2 text-ink'}`}
+                title={t('One panel (key B toggles)')}><Square size={14} /></button>
+              <button onClick={() => setPanelCount(2)} aria-pressed={panelCount === 2} aria-label={t('Two panels side by side')}
+                className={`px-2 py-1.5 ${panelCount === 2 ? 'bg-accent text-on-accent' : 'bg-surface-2 text-ink'}`}
+                title={t('Two panels — compare two files (key B toggles)')}><Columns2 size={14} /></button>
+            </div>
+            {panelCount === 2 && (
+              <button onClick={() => setLinkCrosshairs(!linkCrosshairs)} aria-pressed={linkCrosshairs} aria-label={t('Link the crosshairs')}
+                className={`rounded-lg border p-1.5 ${linkCrosshairs ? 'border-accent bg-accent-soft text-accent-text' : 'border-line bg-surface-2 text-ink hover:bg-surface-3'}`}
+                title={t('Link the crosshairs — panel B follows panel A in millimetres')}><Link2 size={14} /></button>
+            )}
+          </ToolGroup>
+          <ToolGroup id="view" label={t('View')}>
+            <div className="flex items-center rounded-lg border border-line overflow-hidden">
+              {modeButton('2d', '2D', t('Orthogonal slices only (key 1)'))}
+              {modeButton('2d3d', '2D + 3D', t('Slices plus a 3D render of the same layers (key 2)'), <Box size={12} />)}
+            </div>
+          </ToolGroup>
+          <ToolGroup id="tools" label={t('Tools')}>
+            <button onClick={() => setShowConnectivity(!showConnectivity)} aria-pressed={showConnectivity}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${showConnectivity ? 'border-accent bg-accent-soft text-accent-text' : 'border-line bg-surface-2 text-ink hover:bg-surface-3'}`}
+              title={t('Seed maps and voxel-to-voxel correlation')}><Activity size={13} /> {t('Connectivity')}</button>
+            <button onClick={() => setShowControls(!showControls)} aria-pressed={showControls} aria-label={t('Side panel')}
+              className={`rounded-lg border p-1.5 ${showControls ? 'border-accent bg-accent-soft text-accent-text' : 'border-line bg-surface-2 text-ink hover:bg-surface-3'}`}
+              title={t('Layers, atlas, location and analyses')}><Settings size={16} /></button>
+            <button onClick={() => setIsFullscreen(!isFullscreen)} aria-label={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
+              className="rounded-lg border border-line bg-surface-2 p-1.5 text-ink hover:bg-surface-3"
+              title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}>{isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
+          </ToolGroup>
           {!isFullscreen && (
-            <button
-              onClick={() => setCurrentPage('notebook')}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-accent text-white rounded-lg hover:bg-accent"
-            >
-              Notebook <ArrowRight size={13} />
+            <button onClick={() => setCurrentPage('notebook')} className="inline-flex items-center gap-1 text-xs text-accent-text hover:underline">
+              {t('Notebook')}{' '}<ArrowRight size={12} />
             </button>
           )}
         </div>
@@ -489,8 +484,8 @@ export function VisualizationPage() {
               open, so the tools scroll below it instead of squeezing the brain
               and its BOLD chart out of view. */}
           <div
-            className={`grid gap-3 ${panelCount === 2 ? 'grid-cols-2' : 'grid-cols-1'} ${
-              connectivityOpen ? 'flex-shrink-0 h-[68vh] min-h-[460px]' : 'flex-1 min-h-[460px]'
+            className={`grid gap-3 ${panelCount === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'} ${
+              connectivityOpen ? 'flex-shrink-0 h-[64vh] min-h-[420px]' : 'flex-1 min-h-[420px]'
             }`}
           >
             <ViewerPanel
@@ -527,6 +522,21 @@ export function VisualizationPage() {
             )}
           </div>
 
+          {showConnectivity && !canConnect && (
+            <div className="flex-shrink-0 rounded-lg border border-line bg-surface-2 p-4 text-sm text-ink">
+              <p className="font-medium">{t('Connectivity needs a 4D functional run in panel A.')}</p>
+              <p className="mt-1 text-ink-muted">
+                {t('{name} is a single 3D image — there is no time series to correlate. Open a functional run, ideally the denoised output of your pipeline.', { name: fileA?.name ?? t('This file') })}
+              </p>
+              {bestRun && (
+                <button onClick={() => void openInViewer(bestRun.path, bestRun.step)}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent">
+                  <Activity size={14} /> {t('Open {name}', { name: tb(bestRun.label) })}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Voxel-level functional connectivity (4D only) */}
           {connectivityOpen && fileA?.serverPath && (
             <div className="flex-shrink-0">
@@ -548,22 +558,35 @@ export function VisualizationPage() {
 
         {/* Side panel */}
         {showControls && (
-          <div className="w-80 flex-shrink-0 overflow-y-auto border-l border-line bg-surface-2 p-3 space-y-3">
+          <div data-tour="viz-side" className="w-80 flex-shrink-0 overflow-y-auto border-l border-line bg-surface-2 p-3 space-y-3">
             {panelCount === 2 && (
               <div className="flex items-center rounded-lg border border-line overflow-hidden text-xs">
                 {(['A', 'B'] as PanelId[]).map((p) => (
                   <button
                     key={p}
                     onClick={() => setActivePanel(p)}
+                    aria-pressed={activePanel === p}
                     className={`flex-1 px-2 py-1.5 ${
-                      activePanel === p ? 'bg-accent text-white' : 'bg-surface text-ink-muted'
+                      activePanel === p ? 'bg-accent text-on-accent' : 'bg-surface text-ink'
                     }`}
-                    title={`Edit the layers of panel ${p}`}
+                    title={t('Edit the layers of panel {p}', { p })}
                   >
-                    Panel {p}
+                    {t('Panel {p}', { p })}
                   </button>
                 ))}
               </div>
+            )}
+
+            {activePanel === 'A' && (
+              <LocationPanel
+                affine={affineOf(activeVolume.header)}
+                dims={activeVolume.shape as Vec3}
+                voxel={[crosshairA.x, crosshairA.y, crosshairA.z]}
+                value={(() => { const v = Object.values(crosshairA.values); return v.length ? v[0] : null; })()}
+                region={parcelA?.name ?? null}
+                isMni={looksMni}
+                onGoto={([x, y, z]) => setCrosshairAt(x, y, z)}
+              />
             )}
 
             <OverlayManager panel={activePanel} sessionOutputs={sessionOutputs} />

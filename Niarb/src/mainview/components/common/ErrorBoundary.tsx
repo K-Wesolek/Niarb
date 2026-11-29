@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RotateCcw, ClipboardCopy } from 'lucide-react';
+import { t } from '../../i18n';
 
 interface Props {
   children: ReactNode;
@@ -55,24 +56,27 @@ export class ErrorBoundary extends Component<Props, State> {
         <div className="flex items-center justify-center min-h-[300px] bg-viewer-bg rounded-lg p-8">
           <div className="text-center max-w-md">
             <AlertTriangle size={48} className="mx-auto text-signal-warn mb-4" />
-            <h3 className="text-lg font-semibold text-white mb-2">Something went wrong</h3>
+            <h3 className="text-lg font-semibold text-white mb-2">{t('This part of the page stopped working')}</h3>
+            <p className="text-sm text-viewer-text-muted mb-1">
+              {this.state.error?.message || t('An unexpected error occurred.')}
+            </p>
             <p className="text-sm text-viewer-text-muted mb-4">
-              {this.state.error?.message || 'An unexpected error occurred.'}
+              {t('Your files and your notebook are safe — nothing was lost. Try again; if it repeats, copy the details and send them with a description of what you clicked.')}
             </p>
             <div className="flex gap-3 justify-center">
               <button
                 onClick={this.handleReset}
-                className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-lg hover:bg-accent text-sm"
+                className="flex items-center gap-2 px-4 py-2 bg-accent text-on-accent rounded-lg hover:opacity-90 text-sm"
               >
                 <RotateCcw size={14} />
-                Try Again
+                {t('Try again')}
               </button>
               <button
                 onClick={this.handleCopyError}
                 className="flex items-center gap-2 px-4 py-2 bg-viewer-panel-2 text-viewer-text rounded-lg hover:bg-viewer-line text-sm"
               >
                 <ClipboardCopy size={14} />
-                Copy Error
+                {t('Copy the details')}
               </button>
             </div>
             {process.env.NODE_ENV === 'development' && this.state.error && (

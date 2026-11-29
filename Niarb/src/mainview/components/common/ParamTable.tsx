@@ -10,7 +10,7 @@ export function ParamTable({
   return (
     <div className="border border-line-soft rounded-token overflow-hidden">
       {title && (
-        <div className="bg-surface-3 px-3 py-1.5 text-[10px] uppercase tracking-wider text-ink-muted">
+        <div className="bg-surface-3 px-3 py-1.5 text-[11px] uppercase tracking-wider text-ink-muted">
           {title}
         </div>
       )}

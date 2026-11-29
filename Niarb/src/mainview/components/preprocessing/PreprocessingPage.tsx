@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ENGINE_DOWN_MESSAGE } from '../../services/engine';
 import {
   ArrowLeft,
   ArrowRight,
@@ -27,6 +28,7 @@ import { QcPlotModal, type QcMeta } from './QcPanel';
 import { StepCard, type StepInfo } from './StepCard';
 import { InputPanel } from './InputPanel';
 import { BeforeAfterModal, type PreviewPayload } from './BeforeAfterModal';
+import { t, tb, tn } from '../../i18n';
 
 /** Format a duration in seconds as "Ss" or "Mm Ss" for compact ETA display. */
 function fmtDuration(seconds: number): string {
@@ -200,7 +202,7 @@ export function PreprocessingPage() {
 
   const toggleStep = (stepId: PreprocessingStep) => {
     if (isNotApplicable(stepId)) {
-      addNotification('warning', `"${stepId}" cannot run on this modality: ${applicableSteps[stepId]?.reason || ''}`);
+      addNotification('warning', t('“{step}” cannot run on this modality: {reason}', { step: stepId, reason: tb(applicableSteps[stepId]?.reason || '') }));
       return;
     }
     const next = new Set(selectedSteps);
@@ -240,7 +242,7 @@ export function PreprocessingPage() {
     const id = registerOutput(outputPath, stepKey, runInputFileId);
     const volume = await ensureVolume(id);
     if (!volume) {
-      addNotification('error', 'The output could not be opened — is the backend running?');
+      addNotification('error', t('The output could not be opened — is the analysis engine running?'));
       return;
     }
     setActiveVolume(volume, id);
@@ -307,9 +309,9 @@ export function PreprocessingPage() {
           stopped = true;
           setRunningTaskId(null);
           setProgressInfo(null);
-          if (status.status === 'completed') addNotification('success', 'Preprocessing completed!');
-          else if (status.status === 'cancelled') addNotification('info', 'Preprocessing cancelled — later steps were not run.');
-          else addNotification('error', 'Preprocessing had errors. Check step details.');
+          if (status.status === 'completed') addNotification('success', t('Preprocessing completed!'));
+          else if (status.status === 'cancelled') addNotification('info', t('Preprocessing cancelled — later steps were not run.'));
+          else addNotification('error', t('Preprocessing had errors. Check step details.'));
 
           const { feedOutput: feed, batchMode: batch, runInputFileId: from } = feedRef.current;
           if (feed && !batch) {
@@ -317,7 +319,7 @@ export function PreprocessingPage() {
             if (last?.output_path) {
               const id = registerOutput(last.output_path, last.step, from);
               setSelectedFileId(id);
-              addNotification('info', `Next input: ${basename(last.output_path)}`);
+              addNotification('info', t('Next input: {name}', { name: basename(last.output_path) }));
             }
           }
         }
@@ -327,7 +329,7 @@ export function PreprocessingPage() {
           stopped = true;
           setRunningTaskId(null);
           setProgressInfo(null);
-          addNotification('error', 'Lost track of the run — the backend is unreachable or was restarted.');
+          addNotification('error', t('Lost track of the run — the analysis engine is unreachable or was restarted.'));
         }
       } finally {
         busy = false;
@@ -367,9 +369,9 @@ export function PreprocessingPage() {
     try {
       const payload = await api.getPreprocessingPreview(currentTaskId, stepId);
       if (payload) setPreviewByStep((prev) => ({ ...prev, [stepId]: payload }));
-      else addNotification('info', 'No preview is available for this step.');
+      else addNotification('info', t('No preview is available for this step.'));
     } catch {
-      addNotification('error', 'Failed to load preview.');
+      addNotification('error', t('Failed to load preview.'));
     } finally {
       setPreviewLoading(false);
     }
@@ -380,19 +382,19 @@ export function PreprocessingPage() {
     if (!runningTaskId) return;
     try {
       await api.cancelPreprocessing(runningTaskId);
-      addNotification('info', 'Stopping after the step that is running now…');
+      addNotification('info', t('Stopping after the step that is running now…'));
     } catch {
       // Backend unreachable: nothing more will report progress anyway.
       setRunningTaskId(null);
       setProgressInfo(null);
-      addNotification('warning', 'Could not reach the backend; stopped tracking the run.');
+      addNotification('warning', t('Could not reach the analysis engine; stopped tracking the run.'));
     }
   };
 
   const openOutputFolder = async () => {
     const outputPath = preprocessingResults.find((r) => r.outputPath)?.outputPath;
     if (!outputPath) {
-      addNotification('info', 'No output files yet. Run preprocessing first.');
+      addNotification('info', t('No output files yet. Run preprocessing first.'));
       return;
     }
     const dir = outputPath.substring(0, outputPath.lastIndexOf('/'));
@@ -404,24 +406,24 @@ export function PreprocessingPage() {
       });
       const data = res.ok ? await res.json() : null;
       if (data?.opened) {
-        addNotification('success', `Opened folder: ${data.path}`);
+        addNotification('success', t('Opened folder: {path}', { path: data.path }));
       } else {
         await navigator.clipboard.writeText(dir);
-        addNotification('info', `Could not open folder. Path copied to clipboard: ${dir}`);
+        addNotification('info', t('Could not open folder. Path copied to clipboard: {path}', { path: dir }));
       }
     } catch {
       try {
         await navigator.clipboard.writeText(dir);
-        addNotification('info', `Backend unavailable. Path copied to clipboard: ${dir}`);
+        addNotification('info', t('Analysis engine unavailable. Path copied to clipboard: {path}', { path: dir }));
       } catch {
-        addNotification('info', `Output folder: ${dir}`);
+        addNotification('info', t('Output folder: {path}', { path: dir }));
       }
     }
   };
 
   const clearCache = async () => {
     if (!backendStatus.connected) {
-      addNotification('error', 'Backend is not connected. Cannot clear cache.');
+      addNotification('error', t('The analysis engine is not connected. Cannot clear cache.'));
       setShowClearConfirm(false);
       return;
     }
@@ -429,37 +431,37 @@ export function PreprocessingPage() {
       const res = await fetch(`${API_BASE}/preprocessing/clear-cache`, { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
-        addNotification('success', `Cleared ${data.deleted_count ?? 0} cached files (${data.freed_mb ?? 0} MB freed).`);
+        addNotification('success', t('Cleared {n} cached files ({mb} MB freed).', { n: data.deleted_count ?? 0, mb: data.freed_mb ?? 0 }));
         setPreprocessingResults([]);
       } else {
-        addNotification('error', 'Failed to clear cache.');
+        addNotification('error', t('Failed to clear cache.'));
       }
     } catch {
-      addNotification('error', 'Could not connect to backend to clear cache.');
+      addNotification('error', t('Could not connect to the analysis engine to clear cache.'));
     }
     setShowClearConfirm(false);
   };
 
   const runPreprocessing = async () => {
     if (!dataset) {
-      addNotification('warning', 'Please load files first.');
+      addNotification('warning', t('Please load files first.'));
       return;
     }
     try {
       await api.checkHealth();
     } catch {
-      addNotification('error', 'Python backend is not running. Start Niarb with ./niarb');
+      addNotification('error', t(ENGINE_DOWN_MESSAGE));
       return;
     }
 
     const steps = PREPROCESSING_STEPS.filter((s) => selectedSteps.has(s.id) && !isNotApplicable(s.id)).map((s) => s.id);
     if (steps.length === 0) {
-      addNotification('warning', 'Select at least one step.');
+      addNotification('warning', t('Select at least one step.'));
       return;
     }
     const filesToProcess = batchMode ? batchFiles : files.filter((f) => f.id === effectiveFileId);
     if (filesToProcess.length === 0) {
-      addNotification('warning', 'No input file selected.');
+      addNotification('warning', t('No input file selected.'));
       return;
     }
 
@@ -469,7 +471,7 @@ export function PreprocessingPage() {
           step: (filesToProcess.length === 1 ? step : `${step} [${f.name}]`) as PreprocessingStep,
           status: 'pending' as const,
           progress: 0,
-          message: 'Waiting...',
+          message: t('Waiting…'),
         })),
       ),
     );
@@ -486,8 +488,8 @@ export function PreprocessingPage() {
           serverPaths.push(f.serverPath);
         } else {
           const cachedFile = getCachedFile(f.id);
-          if (!cachedFile) throw new Error(`File "${f.name}" is not available. Re-load it on the Setup page.`);
-          addNotification('info', `Uploading ${f.name}...`);
+          if (!cachedFile) throw new Error(t('File “{name}” is not available. Re-load it on the Setup page.', { name: f.name }));
+          addNotification('info', t('Uploading {name}…', { name: f.name }));
           const uploadResult = await api.uploadFile(cachedFile);
           serverPaths.push(uploadResult.path);
           updateFile(f.id, { serverPath: uploadResult.path });
@@ -509,7 +511,7 @@ export function PreprocessingPage() {
       setCurrentTaskId(task_id);
       setRunningTaskId(task_id);
     } catch (err) {
-      addNotification('error', `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      addNotification('error', t('Failed: {msg}', { msg: err instanceof Error ? err.message : t('unknown error') }));
     }
   };
 
@@ -529,22 +531,22 @@ export function PreprocessingPage() {
 
   const groupTitle = (status?: StepInfo['status']) =>
     status === 'recommended'
-      ? `Recommended for ${detectedModality ? detectedModality.replace('_', ' ') : 'this data'}`
+      ? detectedModality ? t('Recommended for {modality}', { modality: t(detectedModality.replace('_', ' ')) }) : t('Recommended for this data')
       : status === 'not_applicable'
-        ? 'Not available for this data'
-        : 'Also available';
+        ? t('Not available for this data')
+        : t('Also available');
 
   return (
     <PageLayout
-      title="Preprocessing"
-      subtitle="Prepare your data for analysis"
+      title={t('Preprocessing')}
+      subtitle={t('Prepare your data for analysis')}
       actions={
         <div className="flex gap-3">
           <button onClick={() => setCurrentPage('upload')} className="flex items-center gap-2 px-4 py-2 text-ink-muted bg-surface-2 border border-line rounded-lg hover:bg-surface-3">
-            <ArrowLeft size={16} /> Back
+            <ArrowLeft size={16} /> {t('Back')}
           </button>
-          <button onClick={() => setCurrentPage('visualization')} className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-lg hover:bg-accent">
-            Visualization <ArrowRight size={16} />
+          <button onClick={() => setCurrentPage('visualization')} className="flex items-center gap-2 px-4 py-2 bg-accent text-on-accent rounded-lg hover:opacity-90">
+            {t('Visualization')}{' '}<ArrowRight size={16} />
           </button>
         </div>
       }
@@ -554,15 +556,14 @@ export function PreprocessingPage() {
           <div className="bg-signal-neg-soft border border-signal-neg rounded-xl p-4 flex items-start gap-3">
             <div className="w-2 h-2 rounded-full bg-signal-neg mt-1.5 flex-shrink-0 animate-pulse" />
             <div className="flex-1">
-              <p className="text-sm font-medium text-signal-neg">Python backend is not running</p>
-              <p className="text-xs text-signal-neg mt-1">Preprocessing requires the backend. Start Niarb with <code>./niarb</code>.</p>
+              <p className="text-sm text-ink">{t(ENGINE_DOWN_MESSAGE)}</p>
             </div>
           </div>
         )}
 
         <InfoCard
-          title="Preprocessing"
-          description="Pick an input, tick the steps, run. Steps in one run are chained (each step's output feeds the next), and every output is saved as a new file — your original is never touched."
+          title={t('Preprocessing')}
+          description={t('Pick an input, tick the steps, run. Steps in one run are chained (each step\'s output feeds the next), and every output is saved as a new file — your original is never touched.')}
         />
 
         <InputPanel
@@ -581,7 +582,7 @@ export function PreprocessingPage() {
           onPickFolder={async () => {
             const picked = await api.pickFolder();
             if (picked) setOutputDir(picked);
-            else addNotification('info', 'No folder chosen. You can also type the path manually.');
+            else addNotification('info', t('No folder chosen. You can also type the path manually.'));
           }}
           feedOutput={feedOutput}
           onFeedOutput={setFeedOutput}
@@ -593,18 +594,18 @@ export function PreprocessingPage() {
             <div className="flex items-center justify-between text-sm">
               <span className="font-medium text-ink">
                 {doneCount === totalCount && failedCount === 0
-                  ? skippedCount > 0 ? `Done — ${skippedCount} step(s) skipped` : 'All steps completed!'
+                  ? skippedCount > 0 ? t('Done — steps skipped: {skippedCount}', { skippedCount }) : t('All steps completed!')
                   : doneCount === totalCount
-                    ? `Done with ${failedCount} error(s)`
-                    : `Processing step ${Math.min(doneCount + 1, totalCount)} of ${totalCount}...`}
+                    ? t('Done — errors: {failedCount}', { failedCount })
+                    : t('Processing step {v} of {totalCount}…', { v: Math.min(doneCount + 1, totalCount), totalCount })}
               </span>
               <div className="flex items-center gap-2">
-                <span className="text-ink-muted">{completedCount}/{totalCount} done</span>
+                <span className="text-ink-muted">{t('{done}/{total} done', { done: completedCount, total: totalCount })}</span>
                 {!isRunning && (
                   <button
                     onClick={() => { setPreprocessingResults([]); setProgressInfo(null); }}
                     className="p-1 text-ink-muted hover:text-ink rounded transition-colors"
-                    title="Dismiss"
+                    title={t('Dismiss')}
                   >
                     <X size={15} />
                   </button>
@@ -627,7 +628,7 @@ export function PreprocessingPage() {
               <div className="flex items-center gap-2">
                 <div className="animate-pulse h-2 w-2 rounded-full bg-accent" />
                 <p className="text-xs text-ink-muted">
-                  {preprocessingResults.find((r) => r.status === 'running')?.message || 'Processing...'}
+                  {tb(preprocessingResults.find((r) => r.status === 'running')?.message) || t('Processing…')}
                 </p>
               </div>
             )}
@@ -639,28 +640,28 @@ export function PreprocessingPage() {
           {detectedModality ? (
             <span className="flex items-center gap-1.5 text-xs text-accent">
               <Info size={13} />
-              Detected: <strong>{detectedModality.replace('_', ' ')}</strong>
+              {t('Detected:')}{' '}<strong>{t(detectedModality.replace('_', ' '))}</strong>
               {applicabilityLoading && <Loader2 size={12} className="animate-spin" />}
             </span>
           ) : (
-            <span className="text-xs text-ink-muted">Steps</span>
+            <span className="text-xs text-ink-muted">{t('Steps')}</span>
           )}
-          <span className="text-xs text-ink-muted">· {runnableSelected.length} selected</span>
+          <span className="text-xs text-ink-muted">· {t('selected: {n}', { n: runnableSelected.length })}</span>
           <div className="ml-auto flex gap-1.5">
             <button
               onClick={selectAll}
               disabled={isRunning}
               className="flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border border-line bg-surface-2 text-ink hover:bg-surface-3 disabled:opacity-40"
-              title="Tick every step that can run on this data"
+              title={t('Tick every step that can run on this data')}
             >
-              <CheckSquare size={13} /> Select all
+              <CheckSquare size={13} /> {t('Select all')}
             </button>
             <button
               onClick={uncheckAll}
               disabled={isRunning}
               className="flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border border-line bg-surface-2 text-ink hover:bg-surface-3 disabled:opacity-40"
             >
-              <XSquare size={13} /> Uncheck all
+              <XSquare size={13} /> {t('Uncheck all')}
             </button>
           </div>
         </div>
@@ -709,7 +710,7 @@ export function PreprocessingPage() {
         {/* What happened, in order — once a run is finished */}
         {totalCount > 0 && doneCount === totalCount && completedCount > 0 && (
           <div className="bg-surface-2 rounded-xl border border-signal-pos p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-signal-pos">What we did to your data</h3>
+            <h3 className="text-sm font-semibold text-signal-pos">{t('What we did to your data')}</h3>
             <div className="space-y-2">
               {PREPROCESSING_STEPS.filter((s) => resultFor(s.id)?.status === 'completed').map((step, idx) => (
                 <div key={step.id} className="flex gap-3 items-start">
@@ -724,7 +725,7 @@ export function PreprocessingPage() {
               ))}
             </div>
             <p className="text-xs text-ink-muted pt-2 border-t border-line">
-              Every output was added to this session — pick it as the next input above, or open it with “Add to visualisation”.
+              {t('Every output was added to this session — pick it as the next input above, or open it with “Add to visualisation”.')}
             </p>
           </div>
         )}
@@ -732,10 +733,10 @@ export function PreprocessingPage() {
         {isRunning && progressInfo && (
           <div className="flex flex-col gap-1.5 bg-surface-2 border border-line rounded-xl p-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-ink">{Math.round(progressInfo.overall * 100)}% complete</span>
+              <span className="font-medium text-ink">{t('{pct}% complete', { pct: Math.round(progressInfo.overall * 100) })}</span>
               <span className="text-ink-muted font-mono">
-                {fmtDuration(progressInfo.elapsedSec)} elapsed
-                {progressInfo.etaSec != null && ` · ~${fmtDuration(progressInfo.etaSec)} left`}
+                {t('{time} elapsed', { time: fmtDuration(progressInfo.elapsedSec) })}
+                {progressInfo.etaSec != null && t(' · ~{v} left', { v: fmtDuration(progressInfo.etaSec) })}
               </span>
             </div>
             <div className="h-2 bg-surface rounded-full overflow-hidden">
@@ -750,15 +751,13 @@ export function PreprocessingPage() {
         {!isRunning && runnableSelected.length > 0 && (
           <div className="bg-surface-2 border border-line rounded-xl p-3 space-y-1.5">
             <p className="text-xs font-medium text-ink flex items-center gap-1.5">
-              <Clock size={13} className="text-accent" /> How long this will take
+              <Clock size={13} className="text-accent" /> {t('How long this will take')}
             </p>
             {runnableSelected.filter((s) => s.timeNote).map((s) => (
               <p key={s.id} className="text-xs text-ink-muted">
                 <span className="text-ink">{s.name}:</span> {s.timeNote}
                 {s.id === 'motion_correction' && detectedTimepoints && detectedTimepoints > 1 && (
-                  <> This run has {detectedTimepoints} volumes, so expect roughly{' '}
-                    {fmtDuration(detectedTimepoints * 0.06)}–{fmtDuration(detectedTimepoints * 0.4)};
-                    progress is reported per volume.</>
+                  <> {t('This run has {n} volumes, so expect roughly {lo}–{hi}; progress is reported per volume.', { n: detectedTimepoints, lo: fmtDuration(detectedTimepoints * 0.06), hi: fmtDuration(detectedTimepoints * 0.4) })}</>
                 )}
               </p>
             ))}
@@ -771,16 +770,16 @@ export function PreprocessingPage() {
               onClick={() => setShowCancelConfirm(true)}
               className="flex-1 flex items-center justify-center gap-2 px-6 py-4 bg-signal-neg text-white rounded-xl hover:bg-signal-neg transition-colors text-lg font-medium"
             >
-              <Square size={22} /> Cancel Preprocessing
+              <Square size={22} /> {t('Cancel Preprocessing')}
             </button>
           ) : (
             <button
               onClick={runPreprocessing}
               disabled={runnableSelected.length === 0 || (!batchMode && !inputFile)}
-              className="flex-1 flex items-center justify-center gap-2 px-6 py-4 bg-accent text-white rounded-xl hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-lg font-medium"
+              className="flex-1 flex items-center justify-center gap-2 px-6 py-4 bg-accent text-on-accent rounded-xl hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-lg font-medium"
             >
-              <Play size={22} /> Run {runnableSelected.length} step{runnableSelected.length === 1 ? '' : 's'} on{' '}
-              {batchMode ? `${batchFiles.length} files` : inputFile ? basename(inputFile.name) : '—'}
+              <Play size={22} /> {tn(runnableSelected.length, ['Run {n} step on', 'Run {n} steps on'], ['Uruchom {n} krok na', 'Uruchom {n} kroki na', 'Uruchom {n} kroków na'])}{' '}
+              {batchMode ? tn(batchFiles.length, ['{n} file', '{n} files'], ['{n} pliku', '{n} plikach', '{n} plikach']) : inputFile ? basename(inputFile.name) : '—'}
             </button>
           )}
         </div>
@@ -791,26 +790,26 @@ export function PreprocessingPage() {
               onClick={openOutputFolder}
               className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-surface-2 border border-line text-ink rounded-xl hover:bg-surface-3 transition-colors text-sm font-medium"
             >
-              <FolderOpen size={16} /> Open Output Folder
+              <FolderOpen size={16} /> {t('Open Output Folder')}
             </button>
             {!showClearConfirm ? (
               <button
                 onClick={() => setShowClearConfirm(true)}
                 className="flex items-center justify-center gap-2 px-4 py-2.5 bg-surface-2 border border-signal-neg text-signal-neg rounded-xl hover:bg-signal-neg-soft transition-colors text-sm font-medium"
               >
-                <Trash2 size={16} /> Clear Cache
+                <Trash2 size={16} /> {t('Clear Cache')}
               </button>
             ) : (
               <div className="flex items-center gap-2 bg-signal-neg-soft border border-signal-neg rounded-xl px-4 py-2.5">
-                <span className="text-xs text-signal-neg font-medium">Delete all preprocessed files?</span>
+                <span className="text-xs text-signal-neg font-medium">{t('Delete all preprocessed files?')}</span>
                 <button onClick={clearCache} className="px-3 py-1 bg-signal-neg text-white text-xs rounded-lg hover:bg-signal-neg">
-                  Yes, clear
+                  {t('Yes, clear')}
                 </button>
                 <button
                   onClick={() => setShowClearConfirm(false)}
                   className="px-3 py-1 bg-surface-2 text-ink-muted text-xs rounded-lg border border-line hover:bg-surface-3"
                 >
-                  Cancel
+                  {t('Cancel')}
                 </button>
               </div>
             )}
@@ -819,16 +818,14 @@ export function PreprocessingPage() {
 
         <ConfirmDialog
           open={showCancelConfirm}
-          title="Cancel preprocessing?"
+          title={t('Cancel preprocessing?')}
           message={
             <>
-              The step that is running now will finish (it cannot be stopped halfway without
-              leaving a broken file), and <strong>no later step will run</strong>. Outputs that are
-              already written are kept.
+              {t('The step that is running now will finish (it cannot be stopped halfway without leaving a broken file), and')}{' '}<strong>{t('no later step will run')}</strong>. {t('Outputs that are already written are kept.')}
             </>
           }
-          confirmLabel="Yes, cancel the run"
-          cancelLabel="Keep running"
+          confirmLabel={t('Yes, cancel the run')}
+          cancelLabel={t('Keep running')}
           danger
           onConfirm={() => void confirmCancel()}
           onCancel={() => setShowCancelConfirm(false)}

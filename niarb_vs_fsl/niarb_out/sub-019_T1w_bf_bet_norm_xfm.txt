@@ -1,0 +1,8 @@
+# Niarb forward world transform (4x4, mm). x_fixed = M @ x_moving.
+# moving: /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet.nii.gz
+# fixed: MNI152 2mm brain template
+# 12-parameter affine, subject world -> MNI world.
+1.08436412 0.00164661 0.03060428 -1.91929106
+-0.00201972 1.04320642 0.48753347 -3.40094457
+-0.06228056 -0.51479646 1.01482633 -29.57431261
+0.00000000 0.00000000 0.00000000 1.00000000

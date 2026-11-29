@@ -11,6 +11,8 @@
  * opened only when the user clicks it, by the user's own browser, via
  * `POST /open-url` whose host allow-list matches the `url` fields below.
  */
+import { bilingual, getLang } from '../../i18n';
+import { NIARB_STACK_NOTE_PL, RESOURCE_TOOLS_PL } from './resourcesContent.pl';
 
 export interface ResourceTool {
   id: string;
@@ -28,7 +30,7 @@ export interface ResourceTool {
   urlLabel: string;
 }
 
-export const RESOURCE_TOOLS: ResourceTool[] = [
+const RESOURCE_TOOLS_EN: ResourceTool[] = [
   {
     id: 'fsl',
     name: 'FSL',
@@ -154,6 +156,28 @@ export const RESOURCE_TOOLS: ResourceTool[] = [
     urlLabel: 'nitrc.org/projects/mricrogl',
   },
   {
+    id: 'dcm2niix',
+    name: 'dcm2niix',
+    tagline: 'DICOM → NIfTI converter',
+    what:
+      'A small command-line program by Chris Rorden that turns the DICOM files a scanner ' +
+      'exports into NIfTI (.nii.gz) plus a JSON sidecar with the acquisition details (TR, ' +
+      'slice timing, phase-encoding direction). It is what BIDS converters use underneath.',
+    goodAt: [
+      'Converting a scanner export into files Niarb (and every other tool) can open',
+      'Keeping the acquisition parameters in a readable JSON next to each image',
+      'Handling the many vendor variants of DICOM correctly',
+    ],
+    relationToNiarb:
+      'Niarb opens NIfTI only. If your data are DICOM, convert them once with dcm2niix — for ' +
+      'example `dcm2niix -z y -o out/ dicom_folder/` — and open the .nii.gz files in Setup.',
+    practical:
+      'Free and open source, Windows/macOS/Linux; also bundled with MRIcroGL (Import → ' +
+      'Convert DICOM to NIfTI) if you prefer a window to a terminal.',
+    url: 'https://github.com/rordenlab/dcm2niix',
+    urlLabel: 'github.com/rordenlab/dcm2niix',
+  },
+  {
     id: 'afni',
     name: 'AFNI',
     tagline: 'Analysis of Functional NeuroImages — NIMH',
@@ -180,10 +204,14 @@ export const RESOURCE_TOOLS: ResourceTool[] = [
   },
 ];
 
+export const RESOURCE_TOOLS = bilingual(RESOURCE_TOOLS_EN, RESOURCE_TOOLS_PL);
+
 /** What Niarb itself runs on, so the citation trail is not a mystery. */
-export const NIARB_STACK_NOTE =
+const NIARB_STACK_NOTE_EN =
   'Niarb\'s own preprocessing, denoising and connectivity are nilearn, nibabel, numpy and ' +
   'scipy — the same libraries the notebook exports as runnable Python. Nothing in Niarb is a ' +
   'black box you cannot re-run yourself.';
+
+export const niarbStackNote = () => (getLang() === 'pl' ? NIARB_STACK_NOTE_PL : NIARB_STACK_NOTE_EN);
 
 export const NIARB_STACK_URL = 'https://nilearn.github.io/stable/index.html';

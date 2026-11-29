@@ -22,6 +22,7 @@ import {
 import { ParamTable } from '../common/ParamTable';
 import type { QcResult } from '../../types';
 import { API_BASE } from '../../services/api';
+import { t, tb } from '../../i18n';
 
 
 export interface QcMeta {
@@ -73,7 +74,7 @@ export function QcToggle({
     return (
       <div className="mb-2 p-3 bg-surface rounded-lg border border-line">
         <p className="text-xs font-medium text-ink mb-1 flex items-center gap-1.5">
-          <Microscope size={12} className="text-ink-muted" /> No quality check for this step
+          <Microscope size={12} className="text-ink-muted" /> {t('No quality check for this step')}
         </p>
         <p className="text-xs text-ink-muted leading-relaxed">{meta.reason}</p>
       </div>
@@ -95,7 +96,7 @@ export function QcToggle({
         />
         <span className="flex-1">
           <span className="text-xs font-medium text-ink flex items-center gap-1.5">
-            <Microscope size={12} className="text-accent" /> Run quality check after this step
+            <Microscope size={12} className="text-accent" /> {t('Run quality check after this step')}
           </span>
           <span className="block text-xs text-ink-muted leading-relaxed mt-0.5">
             {meta.what_it_checks}
@@ -124,7 +125,7 @@ export function QcPanel({
   if (loading) {
     return (
       <div className="bg-surface border border-line rounded-lg p-3 flex items-center gap-2 text-xs text-ink-muted">
-        <Loader2 size={14} className="animate-spin text-accent" /> Running the quality check…
+        <Loader2 size={14} className="animate-spin text-accent" /> {t('Running the quality check…')}
       </div>
     );
   }
@@ -134,12 +135,11 @@ export function QcPanel({
     return (
       <div className="bg-signal-warn-soft border border-signal-warn rounded-lg p-3 space-y-1">
         <p className="text-xs font-medium text-signal-warn flex items-center gap-1.5">
-          <AlertTriangle size={13} /> The quality check failed
+          <AlertTriangle size={13} /> {t('The quality check failed')}
         </p>
         <p className="text-xs text-signal-warn leading-relaxed">{result.error}</p>
         <p className="text-xs text-ink-muted leading-relaxed">
-          The preprocessing step itself succeeded — only the quality check failed, so the
-          output file is fine.
+          {t('The preprocessing step itself succeeded — only the quality check failed, so the output file is fine.')}
         </p>
       </div>
     );
@@ -161,9 +161,9 @@ export function QcPanel({
     <div className="bg-surface border border-line rounded-lg p-3 space-y-3">
       <div>
         <p className="text-xs font-semibold text-ink flex items-center gap-1.5">
-          <Microscope size={13} className="text-accent" /> Quality check — {result.title}
+          <Microscope size={13} className="text-accent" /> {t('Quality check')} — {tb(result.title)}
         </p>
-        <p className="text-xs text-ink-muted leading-relaxed mt-0.5">{result.what_it_checks}</p>
+        <p className="text-xs text-ink-muted leading-relaxed mt-0.5">{tb(result.what_it_checks)}</p>
       </div>
 
       {result.plots.length > 0 && (
@@ -176,7 +176,7 @@ export function QcPanel({
                   onZoom({ url: qcPlotUrl(plot.url), title: plot.title, caption: plot.caption })
                 }
                 className="block w-full rounded border border-line hover:border-accent transition-colors overflow-hidden"
-                title="Click to enlarge"
+                title={t('Click to enlarge')}
               >
                 <img
                   src={qcPlotUrl(plot.url)}
@@ -186,7 +186,7 @@ export function QcPanel({
                 />
               </button>
               <figcaption className="text-[11px] text-ink-muted leading-relaxed">
-                <span className="text-ink font-medium">{plot.title}.</span> {plot.caption}
+                <span className="text-ink font-medium">{tb(plot.title)}.</span> {tb(plot.caption)}
               </figcaption>
             </figure>
           ))}
@@ -194,18 +194,18 @@ export function QcPanel({
       )}
 
       {Object.keys(metrics).length > 0 && (
-        <ParamTable title="What was measured" params={metrics} />
+        <ParamTable title={t('What was measured')} params={metrics} />
       )}
 
       {result.interpretation && (
         <div className="bg-accent-soft border border-accent rounded-lg p-3">
-          <p className="text-xs text-accent leading-relaxed">{result.interpretation}</p>
+          <p className="text-xs text-accent leading-relaxed">{tb(result.interpretation)}</p>
         </div>
       )}
 
       {result.references && result.references.length > 0 && (
         <p className="text-[11px] text-ink-muted">
-          Reference: {result.references.join(' · ')}
+          {t('Reference:')}{' '}{result.references.join(' · ')}
         </p>
       )}
 
@@ -217,7 +217,7 @@ export function QcPanel({
             className="text-xs text-ink-muted hover:text-ink flex items-center gap-1.5"
           >
             {showCode ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <Code2 size={13} /> Show the code that made this
+            <Code2 size={13} /> {t('Show the code that made this')}
           </button>
           {showCode && (
             <div className="mt-2 space-y-1">
@@ -225,8 +225,7 @@ export function QcPanel({
                 {result.code}
               </pre>
               <p className="text-[11px] text-ink-muted">
-                Ran with {result.package} · {result.elapsed_s}s. The same snippet appears in your
-                reproducible notebook.
+                {t('Ran with {pkg} · {s} s. The same snippet appears in your reproducible notebook.', { pkg: result.package, s: result.elapsed_s })}
               </p>
             </div>
           )}

@@ -1,0 +1,201 @@
+{
+  "t1_bias": {
+    "output_path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf.nii.gz",
+    "metrics": {
+      "sigma_mm": 25.0,
+      "wm_cv_before": 0.1212,
+      "wm_cv_after": 0.0988,
+      "gm_cv_before": 0.2839,
+      "gm_cv_after": 0.2501,
+      "uniformity_gain_pct": 18.49,
+      "cv_in_mask_before": 0.4672,
+      "cv_in_mask_after": 0.4497,
+      "field_min": 0.8523,
+      "field_max": 1.058,
+      "field_ratio": 1.241,
+      "mask_voxels": 1703399
+    },
+    "sidecars": [
+      {
+        "kind": "bias_field",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_field.nii.gz"
+      }
+    ],
+    "note": "Estimated the smooth intensity shading of the scanner and divided it out, so white matter has the same brightness at the front and the back of the head. The gain is the drop in white-matter intensity spread.",
+    "limitations": [
+      "Same principle as FSL FAST's bias estimate (tissue classes + smooth field), without its spatial prior; ANTs N4 uses B-splines instead of a Gaussian.",
+      "It removes smooth shading only; sharp artefacts stay."
+    ],
+    "changed": {
+      "metric": "mean_abs_diff",
+      "value": 205.35330430629674,
+      "identical": false
+    },
+    "_seconds": 13.6,
+    "_params": {
+      "sigma_mm": 25.0,
+      "save_field": true
+    }
+  },
+  "t1_bet": {
+    "output_path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet.nii.gz",
+    "metrics": {
+      "mask_type": "template",
+      "mask_estimator": "mni_template_affine",
+      "mask_voxels": 1295210,
+      "brain_volume_ml": 1295.21,
+      "brain_fraction": 0.1249,
+      "voxels_zeroed": 2686948,
+      "dilate_voxels": 0,
+      "manual_bounds": [],
+      "applied": true,
+      "n_components_ge_1ml": 1,
+      "holes_pct": 0.0,
+      "template_similarity_r": 0.7689,
+      "template_threshold": 0.5
+    },
+    "sidecars": [
+      {
+        "kind": "brain_mask",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_mask.nii.gz"
+      },
+      {
+        "kind": "transform_init",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_xfm.txt"
+      }
+    ],
+    "note": "Aligned the head to the MNI152 template (12-parameter affine), carried the template's brain mask back onto this scan and trimmed it with the scan's own intensities. Everything outside the mask was set to zero; the mask itself was saved next to the output so the viewer, the denoising tab and every quality check reuse exactly the same brain definition.",
+    "limitations": [
+      "The template mask is placed with a linear (affine) fit, so an unusually shaped brain can be clipped at the cortex or keep a rim of dura \u2014 check the outline, and adjust the threshold, box or dilation if needed.",
+      "This is not FSL BET's deformable surface model or ANTs' atlas-based extraction; it is their simplest ancestor, which is why it can run offline with no external tools."
+    ],
+    "changed": {
+      "metric": "mean_abs_diff",
+      "value": 2335.7014960806637,
+      "identical": false
+    },
+    "_seconds": 17.8,
+    "_params": {}
+  },
+  "t1_seg": {
+    "output_path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_seg.nii.gz",
+    "metrics": {
+      "csf_ml": 163.96,
+      "gm_ml": 697.63,
+      "wm_ml": 433.59,
+      "gm_fraction": 0.5386,
+      "wm_fraction": 0.3348,
+      "csf_fraction": 0.1266,
+      "class_means": [
+        9860.29,
+        17234.77,
+        23126.74
+      ],
+      "class_order_ok": true,
+      "class_assignment_rule": "mni_prior_em",
+      "wm_eroded_voxels": 251099,
+      "csf_core_voxels": 110884,
+      "mask_voxels": 1295185,
+      "prior_transform": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_xfm.txt"
+    },
+    "sidecars": [
+      {
+        "kind": "tissue_prob",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_seg_csf.nii.gz",
+        "tissue": "csf"
+      },
+      {
+        "kind": "tissue_prob",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_seg_gm.nii.gz",
+        "tissue": "gm"
+      },
+      {
+        "kind": "tissue_prob",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_seg_wm.nii.gz",
+        "tissue": "wm"
+      }
+    ],
+    "note": "Carried the MNI152 grey/white/CSF prior maps into this scan with the head-to-MNI transform from brain extraction, then fitted a three-class Gaussian mixture in which every voxel's class weights are those priors (the principle of SPM's unified segmentation, with a linear transform). The white-matter and CSF maps (sub-019_T1w_bf_bet_seg_wm / _seg_csf) are what denoising takes its noise signals from.",
+    "limitations": [
+      "The priors are placed with a linear transform, so where this brain differs in shape from the template the priors are blurrier than SPM's.",
+      "No bias-field model of its own \u2014 run bias-field correction first.",
+      "Good enough for WM/CSF noise regressors and for seeing the tissue classes; not a replacement for FAST/SPM/FreeSurfer in morphometry."
+    ],
+    "changed": {
+      "metric": "mean_abs_diff",
+      "value": 2269.892414934756,
+      "identical": false
+    },
+    "_seconds": 13.9,
+    "_params": {
+      "n_classes": 3,
+      "use_priors": true
+    }
+  },
+  "t1_norm": {
+    "output_path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm.nii.gz",
+    "metrics": {
+      "mode": "affine",
+      "template": "MNI152_2mm",
+      "target_resolution_mm": 2.0,
+      "n_timepoints_in": 1,
+      "n_timepoints_out": 1,
+      "corr_with_template_before": 0.2113,
+      "corr_with_template_after": 0.5351,
+      "nmi_with_template_before": 1.13863,
+      "nmi_with_template_after": 1.31514,
+      "dice_with_mni_mask_before": 0.753,
+      "dice_with_mni_mask_after": 0.9853,
+      "output_mb": 0.49,
+      "n_cost_evals": 2119,
+      "fit_similarity_r": 0.7879,
+      "carried_to_mni": [
+        "csf",
+        "gm",
+        "mask",
+        "wm"
+      ]
+    },
+    "sidecars": [
+      {
+        "kind": "transform",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm_xfm.txt"
+      },
+      {
+        "kind": "brain_mask_mni",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm_mask.nii.gz"
+      },
+      {
+        "kind": "tissue_prob_mni",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm_seg_gm.nii.gz",
+        "tissue": "gm"
+      },
+      {
+        "kind": "tissue_prob_mni",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm_seg_wm.nii.gz",
+        "tissue": "wm"
+      },
+      {
+        "kind": "tissue_prob_mni",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf_bet_norm_seg_csf.nii.gz",
+        "tissue": "csf"
+      }
+    ],
+    "note": "Put the image into MNI152 standard space so atlas labels and published coordinates land in the right place. A 12-parameter affine transform to the MNI152 brain was estimated starting from brain extraction's head-to-MNI fit and applied in one interpolation.",
+    "limitations": [
+      "Niarb normalises with a linear (at most 12-parameter affine) transform only.",
+      "Production pipelines (SPM unified segmentation, FSL FNIRT, ANTs SyN) add a non-linear stage that lines up individual sulci. Niarb cannot do that without shipping ANTs, so expect the outline and ventricles to match, not every gyrus.",
+      "Good for atlas lookups, seed placement and teaching; say 'affine normalisation' in your methods."
+    ],
+    "changed": {
+      "metric": "grid_change_l1",
+      "value": 392.2147854124196,
+      "identical": false
+    },
+    "_seconds": 27.5,
+    "_params": {
+      "mode": "",
+      "target_resolution_mm": 0
+    }
+  }
+}

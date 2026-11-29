@@ -3,6 +3,7 @@ import type { QcResult } from '../../types';
 import { usePersistentState } from '../../stores/uiStateStore';
 import { QcPanel, type QcMeta } from './QcPanel';
 import { QC_METRICS_BY_STEP, QC_METRIC_GLOSSARY, QC_PLOT_GLOSSARY, metricLabel } from './qcGlossary';
+import { t, tb } from '../../i18n';
 
 interface Props {
   stepId: string;
@@ -44,7 +45,7 @@ export function StepQcBox({
       <div className="mx-3 mb-2 px-3 py-2 rounded-lg border border-dashed border-line bg-surface text-[11px] text-ink-muted flex items-start gap-2">
         <Microscope size={13} className="mt-0.5 flex-shrink-0" />
         <span>
-          <span className="font-medium text-ink">No quality check for this step.</span> {meta.reason}
+          <span className="font-medium text-ink">{t('No quality check for this step.')}</span> {tb(meta.reason)}
         </span>
       </div>
     );
@@ -74,20 +75,20 @@ export function StepQcBox({
           />
           <Microscope size={13} className="text-accent flex-shrink-0" />
           <span className="text-xs text-ink truncate">
-            <span className="font-medium">Quality check</span>
+            <span className="font-medium">{t('Quality check')}</span>
             <span className="text-ink-muted"> — {meta.title}</span>
           </span>
         </label>
         {result?.status === 'ok' && (
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-signal-pos-soft text-signal-pos">done</span>
+          <span className="text-[11px] px-1.5 py-0.5 rounded bg-signal-pos-soft text-signal-pos">{t('done')}</span>
         )}
         {loading && (
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface text-accent">running…</span>
+          <span className="text-[11px] px-1.5 py-0.5 rounded bg-surface text-accent">{t('running…')}</span>
         )}
         <button
           onClick={() => setInfoOpen(!infoOpen)}
           className={`p-1 rounded ${infoOpen ? 'text-accent' : 'text-ink-muted hover:text-ink'}`}
-          title="What this quality check looks at"
+          title={t('What this quality check looks at')}
         >
           <Info size={14} />
         </button>
@@ -102,7 +103,7 @@ export function StepQcBox({
 
           {meta.plots && meta.plots.length > 0 && (
             <div>
-              <div className="text-[10px] uppercase tracking-wide text-ink-muted mb-1">Plots it draws</div>
+              <div className="text-[11px] uppercase tracking-wide text-ink-muted mb-1">{t('Plots it draws')}</div>
               <ul className="space-y-0.5">
                 {meta.plots.map((p) => (
                   <li key={p} className="text-[11px] text-ink-muted">
@@ -116,8 +117,8 @@ export function StepQcBox({
 
           {metrics.length > 0 && (
             <div>
-              <div className="text-[10px] uppercase tracking-wide text-ink-muted mb-1">
-                Parameters it reports — click one for what it means
+              <div className="text-[11px] uppercase tracking-wide text-ink-muted mb-1">
+                {t('Parameters it reports — click one for what it means')}
               </div>
               <div className="rounded-lg border border-line-soft divide-y divide-line-soft bg-surface">
                 {metrics.map((key) => {
@@ -145,16 +146,16 @@ export function StepQcBox({
                               : String(measured)}
                           </span>
                         )}
-                        <code className="text-[9px] text-ink-muted">{key}</code>
+                        <code className="text-[11px] text-ink-muted">{key}</code>
                       </button>
                       {open && (
                         <div className="px-6 pb-2 space-y-1">
                           <p className="text-[11px] text-ink-muted leading-relaxed">
-                            {entry?.meaning ?? 'Reported by the check as measured.'}
+                            {entry?.meaning ?? t('Reported by the check as measured.')}
                           </p>
                           {entry?.reading && (
                             <p className="text-[11px] text-accent leading-relaxed">
-                              <strong>How to read it:</strong> {entry.reading}
+                              <strong>{t('How to read it:')}</strong> {entry.reading}
                             </p>
                           )}
                         </div>

@@ -3,6 +3,32 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Form controls inherit the theme's ink — native selects otherwise fall back
+   to the browser's grey-on-white option list. */
+select,
+input,
+textarea {
+  color: var(--text);
+}
+select option,
+select optgroup {
+  color: var(--text);
+  background-color: var(--surface-2);
+}
+::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+/* One visible keyboard focus everywhere (WCAG 2.4.7). */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 8px;

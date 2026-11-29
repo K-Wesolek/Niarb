@@ -57,7 +57,7 @@ async def download_export(filename: str):
     """Download exported file."""
     # Validate path to prevent traversal
     filepath = (EXPORT_DIR / filename).resolve()
-    if not str(filepath).startswith(str(EXPORT_DIR.resolve())):
+    if not filepath.is_relative_to(EXPORT_DIR.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
     if not filepath.exists():
         raise HTTPException(status_code=404, detail="File not found")

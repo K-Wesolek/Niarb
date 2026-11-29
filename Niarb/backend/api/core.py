@@ -2,7 +2,7 @@
 Shared backend state and helpers.
 
 Everything the routers in ``api/`` need in common lives here: the output
-directory layout, the task registry, the WebSocket fan-out, the read
+directory layout, the task registry, the read
 allow-list, and the defensively-imported reproducibility / preprocessing
 metadata helpers. ``server.py`` builds the FastAPI app and mounts the
 routers; it deliberately owns no state of its own.
@@ -16,7 +16,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from fastapi import WebSocket, HTTPException
+from fastapi import HTTPException
 
 # Reproducibility recording (WP2). Imported defensively so a packaging
 # problem here can never take down the API.
@@ -113,16 +113,28 @@ tasks: dict[str, dict] = {}
 # Concurrency limiter for heavy compute tasks
 _analysis_semaphore = asyncio.Semaphore(2)
 
-# WebSocket connections
-ws_connections: list[WebSocket] = []
 
 
 # ===== Path validation =====
 
+def analysis_dir() -> Path:
+    """Where analyses write their maps: the open project's output/analysis/,
+    or the shared results folder when no project is open."""
+    try:
+        from reproducibility.session import current_home
+
+        home = current_home()
+    except Exception:  # pragma: no cover
+        home = None
+    d = (Path(home) / "output" / "analysis") if home else (RESULTS_DIR / "analysis")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _validate_path(path: str, allowed_dir: Path) -> Path:
     """Validate that path is inside allowed directory. Prevents path traversal."""
     resolved = Path(path).resolve()
-    if not str(resolved).startswith(str(allowed_dir.resolve())):
+    if not resolved.is_relative_to(allowed_dir.resolve()):
         raise HTTPException(status_code=403, detail="Access denied: path outside allowed directory")
     return resolved
 
@@ -138,11 +150,27 @@ _SAMPLES_ROOT = (Path(__file__).parent.parent / "data" / "samples").resolve()
 # outputs stay inspectable in the viewer/preview without widening the guard
 # for everyone. Reset when the module is (re)loaded.
 _extra_output_roots: set[str] = set()
+_ROOTS_FILE = DATA_DIR / "allowed_paths.json"
+try:
+    _extra_output_roots.update(json.loads(_ROOTS_FILE.read_text()) if _ROOTS_FILE.exists() else [])
+except Exception:  # pragma: no cover - a corrupt list only costs re-picking files
+    pass
 
 
 def _register_output_root(directory: Path) -> None:
-    """Whitelist a user-chosen output directory for subsequent reads."""
-    _extra_output_roots.add(str(Path(directory).resolve()))
+    """Whitelist a user-chosen folder or file for subsequent reads.
+
+    Remembered across restarts (``allowed_paths.json``), so scans the user
+    opened yesterday still load after the engine restarts.
+    """
+    p = str(Path(directory).resolve())
+    if p in _extra_output_roots:
+        return
+    _extra_output_roots.add(p)
+    try:
+        _ROOTS_FILE.write_text(json.dumps(sorted(_extra_output_roots)[-2000:]))
+    except Exception:  # pragma: no cover
+        pass
 
 
 def _allowed_roots() -> list[str]:
@@ -163,27 +191,24 @@ def _path_allowed(path: str) -> Path:
     inline upload_ok/results_ok checks so registered output folders are
     honored everywhere (file_info, preview, BOLD extraction, …)."""
     resolved = Path(path).resolve()
-    if any(str(resolved).startswith(r) for r in _allowed_roots()):
+    # is_relative_to, not startswith: "/home/u/niarb-output-evil" must not pass
+    # as a child of "/home/u/niarb-output".
+    if any(resolved == Path(r) or resolved.is_relative_to(Path(r)) for r in _allowed_roots()):
         return resolved
     raise HTTPException(status_code=403, detail="Access denied: path outside allowed directories")
 
 
+def check_project_folder(directory: Path) -> Path:
+    """A working folder must be a dedicated folder, never home or a parent of it.
 
-async def broadcast_progress(task_id: str, step: str, progress: float, message: str):
-    """Send a progress update to every connected WebSocket client."""
-    data = json.dumps({
-        "type": "progress",
-        "taskId": task_id,
-        "step": step,
-        "progress": progress,
-        "message": message,
-    })
-    dead: list[WebSocket] = []
-    for ws in ws_connections:
-        try:
-            await ws.send_text(data)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        if ws in ws_connections:
-            ws_connections.remove(ws)
+    Registering it makes everything below it readable through the API, so
+    ``~`` or ``/`` would expose the whole disk.
+    """
+    d = Path(directory).expanduser().resolve()
+    home = Path.home().resolve()
+    if d == Path(d.anchor) or d == home or home.is_relative_to(d):
+        raise HTTPException(status_code=400,
+                            detail="Choose a dedicated folder for the project (for example "
+                                   "~/niarb-projects/sub-01), not your home folder or a folder "
+                                   "above it.")
+    return d

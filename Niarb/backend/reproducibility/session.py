@@ -24,6 +24,8 @@ from typing import Any, Optional
 logger = logging.getLogger("neurovis.reproducibility")
 
 
+PROJECT_SESSION_NAME = "niarb_session.json"
+
 # ===== DATA_DIR resolution (must match server.py) =====
 
 def _data_dir() -> Path:
@@ -111,6 +113,10 @@ class Session:
     # were hidden, so a tidied report can never be mistaken for the full record.
     removed_actions: list = field(default_factory=list)
     user_reordered: bool = False
+    #: The project (working folder) this session belongs to. When set, the
+    #: session lives in ``<home>/niarb_session.json`` and a copy of the
+    #: notebook, script and report is kept in ``<home>/report/``.
+    home: Optional[str] = None
 
     def __post_init__(self) -> None:
         # Re-entrant so persistence (which reads self.* ) can be called while
@@ -127,6 +133,8 @@ class Session:
 
     @property
     def path(self) -> Path:
+        if self.home:
+            return Path(self.home) / PROJECT_SESSION_NAME
         return sessions_dir() / f"{self.session_id}.json"
 
     # ----- mutation -----
@@ -166,7 +174,8 @@ class Session:
             )
             self.actions.append(action)
             self._persist_locked()
-            return action
+        schedule_snapshot(self)
+        return action
 
     # ----- block editing (P3-5: the Results Overview is editable) -----
 
@@ -237,6 +246,7 @@ class Session:
             "actions": [a.to_dict() for a in self.actions],
             "removed_actions": [a.to_dict() for a in self.removed_actions],
             "user_reordered": bool(self.user_reordered),
+            "home": self.home,
         }
 
     def _persist_locked(self) -> None:
@@ -263,6 +273,7 @@ class Session:
             removed_actions=[Action.from_dict(a)
                              for a in d.get("removed_actions", []) or []],
             user_reordered=bool(d.get("user_reordered", False)),
+            home=d.get("home"),
         )
         return s
 
@@ -341,7 +352,8 @@ def reset_session() -> Session:
         if old is not None:
             try:
                 old.persist()
-                archive = sessions_dir() / "archive"
+                archive = (Path(old.home) / "report" / "archive" if old.home
+                           else sessions_dir() / "archive")
                 archive.mkdir(parents=True, exist_ok=True)
                 dest = archive / f"{old.session_id}.json"
                 with open(dest, "w", encoding="utf-8") as f:
@@ -349,5 +361,142 @@ def reset_session() -> Session:
             except Exception as e:
                 logger.error("Failed to archive session on reset: %s", e)
         _current_session = Session.new()
+        # Clearing a project's notebook keeps it the project's notebook.
+        _current_session.home = old.home if old is not None else None
         _current_session.persist()
         return _current_session
+
+
+# ===== Projects: one session per working folder =====
+
+def current_home() -> Optional[str]:
+    s = _current_session
+    return s.home if s is not None else None
+
+
+def _gather_history(work: Path) -> list:
+    """Actions recorded before projects had their own session file.
+
+    Older Niarb versions kept one global session; any action whose inputs or
+    outputs lie inside ``work`` belongs to this project's history.
+    """
+    root = str(work)
+    found: dict = {}
+    for f in list(sessions_dir().glob("*.json")) + list((sessions_dir() / "archive").glob("*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for a in d.get("actions", []) or []:
+            paths = [str(x) for x in (a.get("inputs") or []) + (a.get("outputs") or [])]
+            wiz = ((a.get("params") or {}).get("work_dir")
+                   or ((a.get("params") or {}).get("_wizard") or {}).get("work_dir"))
+            if any(p.startswith(root) for p in paths) or (wiz and str(wiz).startswith(root)):
+                found[a["id"]] = a
+    return sorted(found.values(), key=lambda a: a.get("timestamp", ""))
+
+
+def open_project_session(work_dir) -> Session:
+    """Make ``<work_dir>/niarb_session.json`` the current session.
+
+    A project opened for the first time starts with whatever the unbound
+    session recorded so far (the scans the user loaded to set it up), or with
+    the actions older Niarb versions recorded about this folder.
+    """
+    global _current_session
+    work = Path(work_dir).resolve()
+    with _registry_lock:
+        cur = _current_session
+        if cur is not None and cur.home and Path(cur.home) == work:
+            return cur
+        if cur is not None:
+            cur.persist()
+        f = work / PROJECT_SESSION_NAME
+        if f.exists():
+            try:
+                s = Session.load(f)
+                s.home = str(work)
+            except Exception as e:
+                logger.error("Project session %s unreadable (%s); starting a new one", f, e)
+                s = Session.new()
+                s.home = str(work)
+        else:
+            s = Session.new()
+            s.home = str(work)
+            seed = []
+            if cur is not None and not cur.home:
+                seed = [a.to_dict() for a in cur.actions]
+            if not seed:
+                seed = _gather_history(work)
+            for i, a in enumerate(seed, start=1):
+                act = Action.from_dict(a)
+                act.ordinal = i
+                s.actions.append(act)
+        _current_session = s
+        s.persist()
+    schedule_snapshot(s)
+    return s
+
+
+def detach_session() -> Session:
+    """Close the project: its session stays in its folder; a fresh one starts."""
+    global _current_session
+    with _registry_lock:
+        if _current_session is not None:
+            _current_session.persist()
+        _current_session = Session.new()
+        _current_session.persist()
+        return _current_session
+
+
+# ===== C-1: the working folder is a complete artefact =====
+
+_snap_timers: dict = {}
+_snap_lock = threading.Lock()
+
+
+def write_snapshot(s: Session) -> Optional[Path]:
+    """Write notebook, script, log and HTML report to ``<home>/report/``."""
+    if not s.home:
+        return None
+    try:
+        from reproducibility import codegen
+        from reproducibility.report import to_html
+    except Exception:  # pragma: no cover
+        try:
+            from backend.reproducibility import codegen  # type: ignore
+            from backend.reproducibility.report import to_html  # type: ignore
+        except Exception as e:
+            logger.error("Snapshot unavailable: %s", e)
+            return None
+    out = Path(s.home) / "report"
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        with s._lock:
+            nb = codegen.to_notebook(s)
+            py = codegen.to_script(s)
+            md = codegen.to_markdown(s)
+            html = to_html(s)
+        (out / "notebook.ipynb").write_text(json.dumps(nb, indent=1, ensure_ascii=False),
+                                            encoding="utf-8")
+        (out / "script.py").write_text(py, encoding="utf-8")
+        (out / "log.md").write_text(md, encoding="utf-8")
+        (out / "report.html").write_text(html, encoding="utf-8")
+        return out
+    except Exception as e:
+        logger.error("Writing the project snapshot failed: %s", e, exc_info=True)
+        return None
+
+
+def schedule_snapshot(s: Session, delay_s: float = 2.0) -> None:
+    """Debounced :func:`write_snapshot` — many quick appends write once."""
+    if not s.home:
+        return
+    with _snap_lock:
+        t = _snap_timers.get(s.home)
+        if t is not None:
+            t.cancel()
+        t = threading.Timer(delay_s, write_snapshot, args=(s,))
+        t.daemon = True
+        _snap_timers[s.home] = t
+        t.start()

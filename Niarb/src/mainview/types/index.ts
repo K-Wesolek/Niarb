@@ -407,9 +407,6 @@ export type AppPage =
 export interface BackendStatus {
   connected: boolean;
   pythonVersion?: string;
-  fslAvailable?: boolean;
-  spmAvailable?: boolean;
-  gpuAvailable?: boolean;
 }
 
 // ===== Export =====
@@ -430,7 +427,7 @@ export interface ExportConfig {
 export type RichOutput =
   | { type: 'image'; path: string; url?: string; caption?: string }
   | { type: 'text'; title?: string; body: string }
-  | { type: 'table'; title?: string; rows: string[][] }
+  | { type: 'table'; title?: string; rows: string[][]; columns?: string[] }
   | { type: 'missing'; path: string; reason: string };
 
 export interface SessionAction {

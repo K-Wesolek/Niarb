@@ -1,0 +1,8 @@
+# Niarb forward world transform (4x4, mm). x_fixed = M @ x_moving.
+# moving: /home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_T1w_bf.nii.gz
+# fixed: MNI152 2mm brain template
+# Initial head-to-MNI affine used to place the template brain mask.
+1.08933967 0.00020756 0.03164302 -1.99677582
+-0.00072545 1.04864391 0.49393938 -3.39328443
+-0.06354238 -0.52178902 1.02512898 -30.09104370
+0.00000000 0.00000000 0.00000000 1.00000000

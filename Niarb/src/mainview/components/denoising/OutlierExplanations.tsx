@@ -10,6 +10,7 @@
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import type { OutlierFrame, OutlierMeasure } from '../../types';
 import { MEASURE_COPY, PANEL_NOTES } from './denoisingCopy';
+import { t, tb } from '../../i18n';
 
 const MEASURE_ORDER: Array<keyof OutlierFrame['measures']> = [
   'fd_mm',
@@ -53,7 +54,7 @@ export function OutlierExplanations({
       <header className="space-y-1">
         <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
           <AlertTriangle size={15} className="text-signal-warn" />
-          Why each volume was thrown out
+          {t('Why each volume was thrown out')}
         </h3>
         <p className="text-xs text-ink-muted leading-relaxed">{PANEL_NOTES.outliers}</p>
       </header>
@@ -62,9 +63,8 @@ export function OutlierExplanations({
         <div className="bg-signal-pos-soft border border-signal-pos rounded-lg p-3 flex items-start gap-2">
           <CheckCircle2 size={14} className="text-signal-pos flex-shrink-0 mt-0.5" />
           <p className="text-xs text-signal-pos leading-relaxed">
-            No volume crossed a threshold
-            {nVolumes ? ` — all ${nVolumes} were kept` : ''}. Nothing needed scrubbing, so
-            nothing was removed.
+            {t('No volume crossed a threshold')}
+            {nVolumes ? t(' — all {nVolumes} were kept', { nVolumes }) : ''}. {t('Nothing needed scrubbing, so nothing was removed.')}
           </p>
         </div>
       ) : (
@@ -76,17 +76,17 @@ export function OutlierExplanations({
             >
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-mono text-xs font-semibold text-ink bg-surface-3 border border-line rounded px-1.5 py-0.5">
-                  vol {o.volume}
+                  {t('vol {n}', { n: o.volume })}
                 </span>
                 <span className="text-[11px] text-ink-muted font-mono">
                   {o.t_seconds.toFixed(1)} s
                 </span>
-                <span className="text-[10px] uppercase tracking-wide bg-accent-soft text-accent border border-accent rounded px-1.5 py-0.5">
-                  {o.action}
+                <span className="text-[11px] uppercase tracking-wide bg-accent-soft text-accent border border-accent rounded px-1.5 py-0.5">
+                  {tb(o.action)}
                 </span>
                 {o.primary && (
-                  <span className="text-[10px] text-ink-muted">
-                    strongest signal: {MEASURE_COPY[o.primary]?.label ?? o.primary}
+                  <span className="text-[11px] text-ink-muted">
+                    {t('strongest signal: {name}', { name: MEASURE_COPY[o.primary]?.label ?? o.primary })}
                   </span>
                 )}
               </div>
@@ -95,7 +95,7 @@ export function OutlierExplanations({
                   <MeasureChip key={id} id={id} m={o.measures[id]} />
                 ))}
               </div>
-              <p className="text-xs text-ink leading-relaxed">{o.explanation}</p>
+              <p className="text-xs text-ink leading-relaxed">{tb(o.explanation)}</p>
             </li>
           ))}
         </ol>

@@ -17,10 +17,8 @@ from pipelines._geometry import (
     estimate_rigid6,
     framewise_displacement,
     nmi,
-    params_to_matrix,
+    realignment_mask,
     resample_rigid,
-    warp_to_fixed,
-    world_transform,
 )
 
 __all__ = ["motion_correction", "coregistration", "normalization"]
@@ -69,10 +67,16 @@ def motion_correction(img, parameters, output_dir, out_name, base_name, progress
 
     affine = np.asarray(img.affine, dtype=np.float64)
     ref_type = str(parameters.get("reference_volume", "mean"))
-    sigma = float(parameters.get("smoothing_sigma_vox", 1.0))
-    n_iter = int(parameters.get("max_iterations", 10))
+    zooms = np.abs(np.asarray(img.header.get_zooms()[:3], dtype=np.float64))
+    zooms[zooms <= 0] = 1.0
+    # Smoothing before estimation, in mm (SPM realign: 5 mm FWHM ~ sigma 2 mm).
+    sigma_mm = float(parameters.get("smoothing_sigma_mm", 2.0))
+    sigma = sigma_mm / zooms if sigma_mm > 0 else 0
+    n_iter = int(parameters.get("max_iterations", 30))
     order = int(parameters.get("interpolation_order", 3))
-    mask_pct = float(parameters.get("mask_percentile", 25))
+
+    def smooth(v):
+        return ndimage.gaussian_filter(v, sigma, mode="nearest") if sigma_mm > 0 else v
 
     if ref_type == "first":
         ref = data[:, :, :, 0].astype(np.float64)
@@ -81,15 +85,14 @@ def motion_correction(img, parameters, output_dir, out_name, base_name, progress
     else:
         ref = data.mean(axis=3).astype(np.float64)
 
-    ref_s = ndimage.gaussian_filter(ref, sigma) if sigma > 0 else ref
-    positive = ref_s[ref_s > 0]
-    if positive.size < 100:
+    ref_s = smooth(ref)
+    if (ref_s > 0).sum() < 100:
         raise StepNotApplicableError(
             "motion_correction",
             "The reference volume has almost no signal; realignment would be "
             "estimating motion from noise.",
         )
-    mask = ref_s > np.percentile(positive, mask_pct)
+    mask = realignment_mask(ref_s)
     if int(mask.sum()) < 100:
         raise StepNotApplicableError(
             "motion_correction",
@@ -99,11 +102,15 @@ def motion_correction(img, parameters, output_dir, out_name, base_name, progress
 
     center_vox = (np.array(data.shape[:3], dtype=np.float64) - 1.0) / 2.0
     design = build_design(ref_s, affine, mask, center_vox)
+    ref_mean = float(ref_s[mask].mean())
 
     params = np.zeros((n_vols, 6))
     for t in range(n_vols):
-        vol = data[:, :, :, t].astype(np.float64)
-        vol_s = ndimage.gaussian_filter(vol, sigma) if sigma > 0 else vol
+        vol_s = smooth(data[:, :, :, t].astype(np.float64))
+        # Global intensity drifts are not motion: match the volume's mean first.
+        m = float(vol_s[mask].mean())
+        if m > 0:
+            vol_s *= ref_mean / m
         params[t] = estimate_rigid6(ref_s, vol_s, affine, mask, center_vox, design, n_iter=n_iter)
         if t % 10 == 0 or t == n_vols - 1:
             progress(0.05 + 0.65 * (t + 1) / n_vols,
@@ -112,7 +119,8 @@ def motion_correction(img, parameters, output_dir, out_name, base_name, progress
     corrected = np.empty_like(data)
     for t in range(n_vols):
         corrected[:, :, :, t] = resample_rigid(
-            data[:, :, :, t].astype(np.float64), affine, params[t], center_vox, order=order
+            data[:, :, :, t].astype(np.float64), affine, params[t], center_vox, order=order,
+            mode="nearest",
         ).astype(np.float32)
         if t % 10 == 0 or t == n_vols - 1:
             progress(0.70 + 0.28 * (t + 1) / n_vols,
@@ -173,90 +181,35 @@ def motion_correction(img, parameters, output_dir, out_name, base_name, progress
 
 # ===== 2.7 coregistration =====
 
-def _downsample(img, mm=4.0):
-    from nilearn.image import resample_img
-
-    zooms = np.abs(np.asarray(img.header.get_zooms()[:3], dtype=float))
-    if np.all(zooms >= mm - 1e-6):
-        return img
-    target = np.eye(4)
-    target[:3, :3] = np.diag([mm, mm, mm]) * np.sign(np.diag(img.affine)[:3])
-    target[:3, 3] = img.affine[:3, 3]
-    return resample_img(img, target_affine=target, interpolation="linear",
-                        force_resample=True, copy_header=True)
+def _euler_deg(R: np.ndarray) -> list[float]:
+    """Rotation angles (x, y, z) in degrees for R = Rz @ Ry @ Rx (scale removed)."""
+    U, _, Vt = np.linalg.svd(R)
+    R = U @ Vt
+    ry = float(np.arcsin(np.clip(-R[2, 0], -1.0, 1.0)))
+    rx = float(np.arctan2(R[2, 1], R[2, 2]))
+    rz = float(np.arctan2(R[1, 0], R[0, 0]))
+    return [round(float(np.degrees(v)), 3) for v in (rx, ry, rz)]
 
 
-def _mean_3d(img):
-    """Reduce a 4D image to its mean volume; pass a 3D image through."""
-    data = np.asarray(img.dataobj, dtype=np.float32)
-    if data.ndim == 4:
-        return nib.Nifti1Image(data.mean(axis=3), img.affine)
-    return nib.Nifti1Image(data, img.affine)
-
-
-def _estimate_affine(fixed_img, moving_img, dof_stages, bins=32, sigma=1.0,
-                     progress=None, progress_span=(0.05, 0.9)):
-    """Powell optimisation of -NMI over ``dof_stages`` (e.g. [6] or [6, 9, 12])."""
-    from scipy.optimize import minimize
-
-    fixed = np.asarray(fixed_img.dataobj, dtype=np.float64)
-    aff_fix = np.asarray(fixed_img.affine, dtype=np.float64)
-    moving = np.asarray(moving_img.dataobj, dtype=np.float64)
-    aff_move = np.asarray(moving_img.affine, dtype=np.float64)
-
-    fixed_s = ndimage.gaussian_filter(fixed, sigma) if sigma > 0 else fixed
-    positive = fixed_s[fixed_s > 0]
-    fmask = fixed_s > np.percentile(positive, 20) if positive.size > 100 else fixed_s > 0
-
-    center_vox = (np.array(fixed.shape, dtype=np.float64) - 1.0) / 2.0
-    center_world = (aff_fix @ np.append(center_vox, 1.0))[:3]
-
-    evals = {"n": 0}
-
-    def cost_for(dof):
-        def cost(p):
-            evals["n"] += 1
-            w = warp_to_fixed(moving, aff_move, fixed.shape, aff_fix, p, dof, center_world, order=1)
-            w = ndimage.gaussian_filter(w, sigma) if sigma > 0 else w
-            return -nmi(fixed_s, w, bins=bins, mask=fmask)
-        return cost
-
-    # Powell's default unit step is meaningless here: 1.0 is a sensible probe for
-    # a translation in mm but an enormous one for a rotation in radians. Scaling
-    # the initial directions per parameter type roughly halves the number of cost
-    # evaluations and keeps the optimiser out of absurd rotations.
-    scale = np.array([2.0, 2.0, 2.0, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02])
-
-    p = np.zeros(12)
-    lo, hi = progress_span
-    for i, dof in enumerate(dof_stages):
-        res = minimize(cost_for(dof), p[:dof], method="Powell",
-                       options={"xtol": 0.05, "ftol": 1e-4, "maxiter": 15,
-                                "direc": np.diag(scale[:dof])})
-        p[:dof] = res.x
-        if progress:
-            progress(lo + (hi - lo) * (i + 1) / len(dof_stages),
-                     f"Estimating {dof}-parameter alignment")
-
-    dof = dof_stages[-1]
-    nmi_before = -cost_for(dof)(np.zeros(dof))
-    nmi_after = -cost_for(dof)(p[:dof])
-    if nmi_after < nmi_before:
-        # The optimiser could not beat "no transform at all" (the images were
-        # already aligned, or the cost surface is flat). Keep the identity
-        # rather than degrade the data — and say so in the metrics.
-        logger.info("Affine estimation did not improve NMI (%.5f -> %.5f); keeping identity",
-                    nmi_before, nmi_after)
-        p = np.zeros(12)
-        nmi_after = nmi_before
-    return p[:dof], dof, center_world, float(nmi_before), float(nmi_after), evals["n"]
+def _centre_world(img) -> np.ndarray:
+    c = (np.array(img.shape[:3], dtype=np.float64) - 1.0) / 2.0
+    return (np.asarray(img.affine, dtype=np.float64) @ np.append(c, 1.0))[:3]
 
 
 def coregistration(img, parameters, output_dir, out_name, base_name, progress_cb=None):
-    """Rigid-6 mutual-information alignment of this image onto a second image."""
-    progress = progress_cb or _noop_progress
+    """Rigid (6 DOF) mutual-information alignment of this image onto a reference.
+
+    For the functional path: the mean of the realigned run is aligned to the
+    participant's brain-extracted T1. By default only the header is rewritten
+    (like SPM's "Coregister: Estimate"), so the voxels — and the time series —
+    are untouched and the run now lives in the T1's world coordinates. That is
+    what lets normalisation reuse the T1's transform to MNI.
+    """
     from pathlib import Path
 
+    from pipelines.register import affine_register, mean3d, resample_to_grid, save_xfm
+
+    progress = progress_cb or _noop_progress
     fixed_path = str(parameters.get("fixed_path", "") or "").strip()
     if not fixed_path:
         raise StepNotApplicableError(
@@ -281,28 +234,65 @@ def coregistration(img, parameters, output_dir, out_name, base_name, progress_cb
         fixed_img = nib.load(fixed_path)
         fixed_label = Path(fixed_path).name
 
+    dof = int(parameters.get("dof", 6))
     bins = int(parameters.get("bins", 32))
-    sigma = float(parameters.get("smoothing_sigma_vox", 1.0))
-    # Default False, like SPM: coregistration only needs to update the header —
-    # resampling every frame onto the reference grid is expensive and throws away
-    # resolution for no gain. Set True to physically reslice.
     resample_output = bool(parameters.get("resample_output", False))
+    cost = str(parameters.get("cost", "nmi"))
 
-    fixed_3d = _mean_3d(fixed_img)
-    moving_3d = _mean_3d(img)
+    fixed_3d = mean3d(fixed_img)
+    moving_3d = mean3d(img)
+    fdat = np.asarray(fixed_3d.dataobj, dtype=np.float32)
+    fmask = fdat > (np.percentile(fdat[fdat > 0], 5) if (fdat > 0).any() else 0)
     progress(0.05, "Preparing images for coregistration")
 
-    p, dof, center_world, nmi_before, nmi_after, n_evals = _estimate_affine(
-        _downsample(fixed_3d, 4.0), moving_3d, [6], bins=bins, sigma=sigma,
-        progress=progress, progress_span=(0.05, 0.85),
-    )
+    # Fine level adapts to the moving voxel size: no point fitting at 2 mm on
+    # 4 mm EPI voxels.
+    mv = float(np.abs(np.asarray(moving_3d.header.get_zooms()[:3])).max())
+    fine = max(2.0, min(4.0, round(mv)))
+    levels = (8.0, 4.0) if fine >= 4.0 else (8.0, 4.0, fine)
+    same_subject = fixed_path != "template"
+    # Two starting points, keep the better fit: the scanner's own header
+    # positions (right for most same-session data) and a centre-of-mass guess
+    # with a coarse search (right when the headers disagree — older datasets
+    # often put the T1 and the run tens of millimetres apart).
+    common = dict(fixed_mask=fmask, dof=dof, cost=cost, levels=levels, bins=bins)
+    regs = []
+    if same_subject:
+        regs.append(affine_register(moving_3d, fixed_3d, init_forward=np.eye(4), search=False,
+                                    progress=lambda f, m: progress(0.05 + 0.25 * f, m), **common))
+    regs.append(affine_register(moving_3d, fixed_3d, init_forward=None, search=True,
+                                progress=lambda f, m: progress(0.3 + 0.25 * f, m), **common))
+    reg = max(regs, key=lambda r: r.similarity_after)
+    forward = reg.forward
+    method = "nmi"
+    bbr = None
+    bbr_note = None
+    wm_path = str(parameters.get("wm_seg_path", "") or "")
+    if same_subject and wm_path and Path(wm_path).exists() and dof == 6:
+        from pipelines.register import bbr_cost_at, bbr_register
 
-    data = np.asarray(img.dataobj, dtype=np.float32)
-    aff_move = np.asarray(img.affine, dtype=np.float64)
-    aff_fix = np.asarray(fixed_3d.affine, dtype=np.float64)
-    fixed_shape = fixed_3d.shape
-
-    if np.allclose(p, 0.0):
+        progress(0.6, "Refining on the grey/white boundary (BBR)")
+        wm_img = nib.load(wm_path)
+        cand = bbr_register(moving_3d, wm_img, init_forward=forward)
+        # BBR refines; it must not relocate the brain. A large jump means the
+        # boundary cost found a wrong local fit (strong distortion, poor WM map).
+        c = _centre_world(moving_3d)
+        probes = np.array([c + d for d in ([0, 0, 0], [50, 0, 0], [-50, 0, 0], [0, 50, 0],
+                                            [0, -50, 0], [0, 0, 50], [0, 0, -50])], dtype=float)
+        ph = np.c_[probes, np.ones(len(probes))].T
+        jump = float(np.linalg.norm((cand.forward @ ph - forward @ ph)[:3], axis=0).mean())
+        if jump <= 6.0 and cand.cost_after < cand.cost_start:
+            bbr = cand
+            # the cost at the scanner's own positions, for the report
+            bbr.cost_start = bbr_cost_at(moving_3d, wm_img, np.eye(4))
+            forward = bbr.forward
+            method = "bbr"
+        else:
+            bbr_note = (f"Boundary-based refinement was not used: it moved the run {jump:.1f} mm "
+                        "away from the mutual-information fit, which points at a wrong local "
+                        "optimum rather than a refinement.")
+        progress(0.85, "Boundary alignment done")
+    if np.abs(forward - np.eye(4)).max() < 1e-3:
         raise StepNotApplicableError(
             "coregistration",
             f"The optimiser found no rigid transform that improves the match with "
@@ -310,81 +300,83 @@ def coregistration(img, parameters, output_dir, out_name, base_name, progress_cb
             "nothing to correct. Writing an unchanged copy would be a fake step.",
         )
 
-    M = params_to_matrix(p, dof)
-    T = np.eye(4); T[:3, 3] = center_world
-    Ti = np.eye(4); Ti[:3, 3] = -center_world
-    world_M = T @ M @ Ti
-
+    data = np.asarray(img.dataobj, dtype=np.float32)
+    aff_move = np.asarray(img.affine, dtype=np.float64)
+    src_zooms = img.header.get_zooms()
+    tr = float(src_zooms[3]) if len(src_zooms) > 3 and src_zooms[3] > 0 else None
+    out_path = output_dir / out_name
+    changed = None
     if resample_output:
+        pull = np.linalg.inv(forward)
+        shape = fixed_3d.shape[:3]
         if data.ndim == 4:
-            out = np.empty(tuple(fixed_shape) + (data.shape[3],), dtype=np.float32)
+            out = np.empty(tuple(shape) + (data.shape[3],), dtype=np.float32)
             for t in range(data.shape[3]):
-                out[..., t] = warp_to_fixed(
-                    data[..., t].astype(np.float64), aff_move, fixed_shape, aff_fix,
-                    p, dof, center_world, order=1,
-                ).astype(np.float32)
+                out[..., t] = resample_to_grid(data[..., t], aff_move, shape,
+                                               fixed_3d.affine, pullback=pull)
                 if t % 10 == 0:
                     progress(0.85 + 0.13 * (t + 1) / data.shape[3],
                              f"Resampling volume {t + 1}/{data.shape[3]}")
         else:
-            out = warp_to_fixed(data.astype(np.float64), aff_move, fixed_shape, aff_fix,
-                                p, dof, center_world, order=1).astype(np.float32)
-        out_affine = aff_fix
-        resampled_grid = True
+            out = resample_to_grid(data, aff_move, shape, fixed_3d.affine, pullback=pull)
+        save_volume(out, fixed_3d.affine, out_path, tr=tr)
     else:
-        out = data
-        out_affine = world_M @ aff_move
-        resampled_grid = False
-
-    resample_grid_flag = resampled_grid
-    src_zooms = img.header.get_zooms()
-    tr = float(src_zooms[3]) if len(src_zooms) > 3 and src_zooms[3] > 0 else None
-    out_path = output_dir / out_name
-    if resampled_grid:
-        save_volume(out, out_affine, out_path, tr=tr)
-    else:
-        save_nifti(out, out_affine, img.header, out_path)
-
-    xfm_path = output_dir / f"{base_name}_coreg_xfm.txt"
-    np.savetxt(str(xfm_path), world_M, fmt="%.6f")
-
-    gain = 100.0 * (nmi_after - nmi_before) / nmi_before if nmi_before > 0 else 0.0
-    changed = None
-    if not resample_grid_flag:
+        out_affine = forward @ aff_move
+        save_nifti(data, out_affine, img.header, out_path)
         changed = {
             "metric": "affine_change_l1",
-            "value": float(np.abs(np.asarray(out_affine) - np.asarray(aff_move)).sum()),
+            "value": float(np.abs(out_affine - aff_move).sum()),
             "identical": False,
         }
 
+    xfm_path = output_dir / f"{base_name}_coreg_xfm.txt"
+    save_xfm(xfm_path, forward, moving=str(img.get_filename() or base_name), fixed=fixed_label,
+             note="Rigid coregistration (moving -> reference world).")
+
+    c = _centre_world(moving_3d)
+    translation = (forward @ np.append(c, 1.0))[:3] - c
+    nmi_before, nmi_after = reg.similarity_start, reg.similarity_after
+    gain = 100.0 * (nmi_after - nmi_before) / nmi_before if nmi_before > 0 else 0.0
+    progress(1.0, "Coregistration complete")
     return {
         "output_path": str(out_path),
         "changed": changed,
         "metrics": {
             "fixed_image": fixed_label,
             "dof": int(dof),
-            "nmi_before": round(nmi_before, 5),
-            "nmi_after": round(nmi_after, 5),
-            "nmi_gain_pct": round(gain, 3),
-            "translation_mm": [round(float(v), 3) for v in p[:3]],
-            "rotation_deg": [round(float(np.degrees(v)), 3) for v in p[3:6]],
-            "n_cost_evals": int(n_evals),
+            "cost_function": reg.cost,
+            "nmi_before": round(float(nmi_before), 5),
+            "nmi_after": round(float(nmi_after), 5),
+            "nmi_gain_pct": round(float(gain), 3),
+            "translation_mm": [round(float(v), 3) for v in translation],
+            "rotation_deg": _euler_deg(forward[:3, :3]),
+            "n_cost_evals": int(reg.n_evals) + (bbr.n_evals if bbr else 0),
+            "pyramid_mm": list(reg.levels),
             "resampled_to_fixed_grid": resample_output,
+            "coreg_method": method,
+            **({"bbr_cost_before": round(bbr.cost_start, 4),
+                "bbr_cost_after": round(bbr.cost_after, 4),
+                "bbr_points": bbr.n_points} if bbr else {}),
         },
         "sidecars": [{"kind": "transform", "path": str(xfm_path)}],
         "note": (
-            f"Aligned this image onto {fixed_label} with a 6-parameter rigid-body "
-            "transform found by maximising mutual information. The 4x4 world matrix "
-            f"was saved as {base_name}_coreg_xfm.txt."
+            f"Aligned this image onto {fixed_label} with a {dof}-parameter rigid-body "
+            + ("transform: a mutual-information fit, refined so the grey/white boundary of "
+               "the run sits on the T1's white-matter surface (boundary-based registration, "
+               "as FSL epi_reg and fMRIPrep do). " if bbr else
+               "transform found by maximising normalised mutual information (a measure that "
+               "works across contrasts). ")
+            + ("The voxels were resampled onto the reference grid. " if resample_output else
+               "Only the header was updated, so no voxel was interpolated and the time "
+               "series is untouched. ")
+            + f"The 4x4 world matrix was saved as {base_name}_coreg_xfm.txt."
+            + (f" {bbr_note}" if bbr_note else "")
         ),
         "limitations": [
             "Rigid 6-parameter coregistration corrects position and orientation only.",
-            "It does not correct EPI distortion.",
-            "It will fail if the two images are of different brains, or if one has its "
-            "skull and the other does not — strip both first for the best result.",
-            "By default only the image header is updated (like SPM), so the voxels are "
-            "untouched and no resolution is lost; tick 'reslice' if you need the moving "
-            "image physically resampled onto the reference grid.",
+            "It does not correct EPI distortion (that needs a fieldmap).",
+            "It will fail if the two images are of different brains; strip the T1 first "
+            "so the skull does not compete with the brain for the fit.",
         ],
     }
 
@@ -412,91 +404,122 @@ def _template_grid(resolution_mm: float):
     return tpl, grid
 
 
+def _brain_of(vol: np.ndarray) -> np.ndarray:
+    pos = vol[vol > 0]
+    if pos.size == 0:
+        return vol > 0
+    return vol > 0.2 * float(np.percentile(pos, 98))
+
+
+def _template_metrics(vol: np.ndarray, grid, tpl) -> dict:
+    """Correlation, NMI and mask overlap with the MNI152 brain on ``grid``."""
+    from nilearn.image import resample_to_img
+
+    t = np.asarray(resample_to_img(tpl, grid, interpolation="linear",
+                                   force_resample=True, copy_header=True).dataobj,
+                   dtype=np.float32)
+    tmask = t > 0
+    brain = _brain_of(vol)
+    return {
+        "corr": _corr(vol * tmask, t),
+        "nmi": float(nmi(vol, t, bins=32)),
+        "dice": float(2 * (brain & tmask).sum() / max(brain.sum() + tmask.sum(), 1)),
+    }
+
+
+def _find_sidecar(img, parameters, key, suffix):
+    from pathlib import Path
+
+    explicit = parameters.get(key)
+    if explicit and Path(str(explicit)).exists():
+        return str(explicit)
+    fn = img.get_filename()
+    if not fn:
+        return None
+    from pipelines.denoising import _sidecar, base_name_of
+
+    return _sidecar(Path(fn).parent, base_name_of(fn), suffix)
+
+
 def normalization(img, parameters, output_dir, out_name, base_name, progress_cb=None):
     """Bring the image into MNI152 space.
 
-    ``mode="reslice"`` only resamples onto the MNI grid (default for 4D fMRI —
-    this is what preserves the time series). ``mode="affine"`` first estimates a
-    staged 6 -> 9 -> 12 DOF affine to the template (default for structural).
+    Modes:
+      * ``affine``    — estimate a 12-parameter affine to the MNI152 brain
+                        (default for a 3D T1; starts from brain extraction's
+                        head-to-MNI fit when it exists) and apply it.
+      * ``transform`` — apply an existing forward transform (``transform_path``)
+                        without estimating anything: the functional path reuses
+                        the T1's transform on a run that coregistration already
+                        placed in the T1's world (default for 4D when given).
+      * ``reslice``   — resample onto the MNI grid only; correct only when the
+                        header is already in MNI space (legacy default for 4D).
     """
-    from nilearn.image import resample_to_img
+    from pathlib import Path
+
+    from pipelines.register import affine_register, load_xfm, resample_to_grid, save_xfm
 
     progress = progress_cb or _noop_progress
-
     data = np.asarray(img.dataobj, dtype=np.float32)
     is_4d = data.ndim == 4
     n_in = int(data.shape[3]) if is_4d else 1
+    transform_path = parameters.get("transform_path")
 
-    mode = str(parameters.get("mode") or ("reslice" if is_4d else "affine"))
-    if mode not in ("reslice", "affine"):
+    mode = str(parameters.get("mode") or
+               ("transform" if transform_path else ("reslice" if is_4d else "affine")))
+    if mode not in ("reslice", "affine", "transform"):
         raise StepNotApplicableError(
-            "normalization", f"Unknown normalization mode '{mode}'; use 'reslice' or 'affine'."
+            "normalization",
+            f"Unknown normalization mode '{mode}'; use 'affine', 'transform' or 'reslice'.",
+        )
+    if mode == "transform" and not (transform_path and Path(str(transform_path)).exists()):
+        raise StepNotApplicableError(
+            "normalization",
+            "This mode reuses the T1-to-MNI transform, but no transform file was given. "
+            "Normalise the T1 first (structural path), or pick 'affine'.",
         )
 
     res = parameters.get("target_resolution_mm")
     resolution = float(res) if res else (3.0 if is_4d else 2.0)
-
     tpl, grid = _template_grid(resolution)
-    progress(0.1, f"Prepared the MNI152 {resolution:g} mm grid")
+    shape = grid.shape[:3]
+    aff_grid = np.asarray(grid.affine, dtype=np.float64)
+    aff_in = np.asarray(img.affine, dtype=np.float64)
+    progress(0.05, f"Prepared the MNI152 {resolution:g} mm grid")
 
     src_zooms = img.header.get_zooms()
     tr = float(src_zooms[3]) if len(src_zooms) > 3 else None
-
     ref_src = data.mean(axis=3) if is_4d else data
-    # Fair baseline: what the image looks like on the SAME output grid without
-    # any transform (i.e. a pure reslice). Comparing the input on its own grid
-    # against the output on the MNI grid would confound interpolation with
-    # alignment.
-    tpl_on_grid = np.asarray(
-        resample_to_img(tpl, grid, interpolation="linear",
-                        force_resample=True, copy_header=True).dataobj,
-        dtype=np.float32,
-    )
-    baseline = np.asarray(
-        resample_to_img(nib.Nifti1Image(ref_src, img.affine), grid,
-                        interpolation="linear", force_resample=True,
-                        copy_header=True).dataobj,
-        dtype=np.float32,
-    )
-    corr_before = _corr(baseline, tpl_on_grid)
-    nmi_before = nmi(baseline, tpl_on_grid, bins=32)
 
-    xfm_path = None
+    # Fair baseline: the input on the SAME output grid with no transform.
+    baseline = resample_to_grid(ref_src, aff_in, shape, aff_grid)
+    before = _template_metrics(baseline, grid, tpl)
+
+    forward = None
+    reg = None
+    init_path = None
     if mode == "affine":
-        moving_3d = nib.Nifti1Image(ref_src, img.affine)
-        p, dof, center_world, est_nmi_before, est_nmi_after, n_evals = _estimate_affine(
-            _downsample(tpl, 4.0), moving_3d, [6, 9, 12],
-            bins=32, sigma=1.0, progress=progress, progress_span=(0.1, 0.8),
+        init_path = _find_sidecar(img, parameters, "init_transform_path", "_bet_xfm.txt")
+        init = load_xfm(init_path) if init_path else None
+        tpl_mask = np.asarray(tpl.dataobj, dtype=np.float32) > 0
+        reg = affine_register(
+            nib.Nifti1Image(ref_src, aff_in), tpl, fixed_mask=tpl_mask, dof=12, cost="corr",
+            levels=(4.0, 2.0) if init is not None else (8.0, 4.0, 2.0),
+            init_forward=init, progress=lambda f, m: progress(0.05 + 0.7 * f, m),
         )
-        aff_fix = np.asarray(grid.affine, dtype=np.float64)
-        aff_move = np.asarray(img.affine, dtype=np.float64)
-        shape = grid.shape[:3]
-        if is_4d:
-            out = np.empty(tuple(shape) + (n_in,), dtype=np.float32)
-            for t in range(n_in):
-                out[..., t] = warp_to_fixed(
-                    data[..., t].astype(np.float64), aff_move, shape, aff_fix,
-                    p, dof, center_world, order=1,
-                ).astype(np.float32)
-                if t % 10 == 0:
-                    progress(0.8 + 0.15 * (t + 1) / n_in, f"Resampling volume {t + 1}/{n_in}")
-        else:
-            out = warp_to_fixed(data.astype(np.float64), aff_move, shape, aff_fix,
-                                p, dof, center_world, order=1).astype(np.float32)
-        out_affine = aff_fix
-        M = params_to_matrix(p, dof)
-        T = np.eye(4); T[:3, 3] = center_world
-        Ti = np.eye(4); Ti[:3, 3] = -center_world
-        xfm_path = output_dir / f"{base_name}_norm_xfm.txt"
-        np.savetxt(str(xfm_path), T @ M @ Ti, fmt="%.6f")
+        forward = reg.forward
+    elif mode == "transform":
+        forward = load_xfm(transform_path)
+
+    pull = None if forward is None else np.linalg.inv(forward)
+    if is_4d:
+        out = np.empty(tuple(shape) + (n_in,), dtype=np.float32)
+        for t in range(n_in):
+            out[..., t] = resample_to_grid(data[..., t], aff_in, shape, aff_grid, pullback=pull)
+            if t % 10 == 0 or t == n_in - 1:
+                progress(0.78 + 0.18 * (t + 1) / n_in, f"Resampling volume {t + 1}/{n_in}")
     else:
-        resampled = resample_to_img(img, grid, interpolation="linear",
-                                    force_resample=True, copy_header=True)
-        out = np.asarray(resampled.dataobj, dtype=np.float32)
-        out_affine = np.asarray(resampled.affine, dtype=np.float64)
-        n_evals = 0
-        est_nmi_before = est_nmi_after = None
-        progress(0.9, "Resampled onto the MNI grid")
+        out = resample_to_grid(data, aff_in, shape, aff_grid, pullback=pull)
 
     n_out = int(out.shape[3]) if out.ndim == 4 else 1
     if n_in != n_out:
@@ -504,55 +527,96 @@ def normalization(img, parameters, output_dir, out_name, base_name, progress_cb=
             f"normalization changed the number of timepoints ({n_in} -> {n_out}); "
             "refusing to write a volume that silently destroyed the time series."
         )
-
     out_path = output_dir / out_name
-    save_volume(out, out_affine, out_path, tr=tr)
+    save_volume(out, aff_grid, out_path, tr=tr)
 
     ref_out = out.mean(axis=3) if out.ndim == 4 else out
-    corr_after = _corr(ref_out, tpl_on_grid)
-    nmi_after = nmi(ref_out, tpl_on_grid, bins=32)
+    after = _template_metrics(ref_out, grid, tpl)
 
-    size_mb = round(out_path.stat().st_size / (1024 * 1024), 2)
     sidecars = []
-    if xfm_path is not None:
+    if forward is not None and mode == "affine":
+        xfm_path = output_dir / f"{base_name}_norm_xfm.txt"
+        save_xfm(xfm_path, forward, moving=str(img.get_filename() or base_name),
+                 fixed="MNI152 2mm brain template",
+                 note="12-parameter affine, subject world -> MNI world.")
         sidecars.append({"kind": "transform", "path": str(xfm_path)})
 
+    # Carry the structural path's mask and tissue maps into MNI space with the
+    # same transform, so the functional path can take its WM/CSF signals there.
+    carried = {}
+    if forward is not None and not is_4d:
+        mask_src = _find_sidecar(img, parameters, "mask_path", "_mask.nii.gz")
+        if mask_src:
+            m = np.asarray(nib.load(mask_src).dataobj, dtype=np.float32)
+            m_img = nib.load(mask_src)
+            if m.shape[:3] == data.shape[:3]:
+                mm = resample_to_grid(m, m_img.affine, shape, aff_grid, pullback=pull) > 0.5
+                p_ = output_dir / f"{base_name}_norm_mask.nii.gz"
+                mi = nib.Nifti1Image(mm.astype(np.uint8), aff_grid)
+                mi.set_data_dtype(np.uint8)
+                nib.save(mi, str(p_))
+                sidecars.append({"kind": "brain_mask_mni", "path": str(p_)})
+                carried["mask"] = str(p_)
+        for tissue in ("gm", "wm", "csf"):
+            src = _find_sidecar(img, (parameters.get("seg_paths") or {}),
+                                tissue, f"_seg_{tissue}.nii.gz")
+            if not src:
+                continue
+            s_img = nib.load(src)
+            sd = np.asarray(s_img.dataobj, dtype=np.float32)
+            if sd.shape[:3] != data.shape[:3]:
+                continue
+            w = np.clip(resample_to_grid(sd, s_img.affine, shape, aff_grid, pullback=pull), 0, 1)
+            p_ = output_dir / f"{base_name}_norm_seg_{tissue}.nii.gz"
+            nib.save(nib.Nifti1Image(w.astype(np.float32), aff_grid), str(p_))
+            sidecars.append({"kind": "tissue_prob_mni", "path": str(p_), "tissue": tissue})
+            carried[tissue] = str(p_)
+
+    size_mb = round(out_path.stat().st_size / (1024 * 1024), 2)
     progress(1.0, "Normalization complete")
+    how = {
+        "affine": ("A 12-parameter affine transform to the MNI152 brain was estimated "
+                   + ("starting from brain extraction's head-to-MNI fit " if init_path else "")
+                   + "and applied in one interpolation."),
+        "transform": ("No new transform was estimated: the T1-to-MNI transform from the "
+                      "structural path was applied to this run, which coregistration had "
+                      "already placed on the participant's anatomy."),
+        "reslice": ("The voxels were resampled onto the MNI grid without estimating a "
+                    "transform. This is only correct if the header was already in MNI space."),
+    }[mode]
+    metrics = {
+        "mode": mode,
+        "template": "MNI152_2mm",
+        "target_resolution_mm": resolution,
+        "n_timepoints_in": n_in,
+        "n_timepoints_out": n_out,
+        "corr_with_template_before": round(before["corr"], 4),
+        "corr_with_template_after": round(after["corr"], 4),
+        "nmi_with_template_before": round(before["nmi"], 5),
+        "nmi_with_template_after": round(after["nmi"], 5),
+        "dice_with_mni_mask_before": round(before["dice"], 4),
+        "dice_with_mni_mask_after": round(after["dice"], 4),
+        "output_mb": size_mb,
+    }
+    if reg is not None:
+        metrics["n_cost_evals"] = int(reg.n_evals)
+        metrics["fit_similarity_r"] = round(reg.similarity_after, 4)
+    if transform_path and mode == "transform":
+        metrics["transform_reused"] = Path(str(transform_path)).name
+    if carried:
+        metrics["carried_to_mni"] = sorted(carried)
     return {
         "output_path": str(out_path),
-        "metrics": {
-            "mode": mode,
-            "template": "MNI152_2mm",
-            "target_resolution_mm": resolution,
-            "n_timepoints_in": n_in,
-            "n_timepoints_out": n_out,
-            "corr_with_template_before": round(corr_before, 4),
-            "corr_with_template_after": round(corr_after, 4),
-            "nmi_with_template_before": round(nmi_before, 5),
-            "nmi_with_template_after": round(nmi_after, 5),
-            "output_mb": size_mb,
-            "n_cost_evals": int(n_evals),
-            "estimation_nmi_before": round(est_nmi_before, 5) if est_nmi_before is not None else None,
-            "estimation_nmi_after": round(est_nmi_after, 5) if est_nmi_after is not None else None,
-        },
+        "metrics": metrics,
         "sidecars": sidecars,
-        "note": (
-            "Put the image into MNI152 standard space so atlas labels and results "
-            "from different people line up. "
-            + (
-                "A 12-parameter affine transform was estimated against the template and "
-                "then applied."
-                if mode == "affine"
-                else "The voxels were resampled onto the MNI grid without re-estimating a "
-                     "transform (reslice mode), which keeps the full time series intact."
-            )
-        ),
+        "note": ("Put the image into MNI152 standard space so atlas labels and published "
+                 "coordinates land in the right place. " + how),
         "limitations": [
             "Niarb normalises with a linear (at most 12-parameter affine) transform only.",
-            "Real pipelines (SPM unified segmentation, FSL FNIRT, ANTs SyN) also warp the "
-            "brain non-linearly, which is what makes small structures line up across "
-            "people. Niarb cannot do that without shipping ANTs.",
-            "Use these normalised images for atlas lookups and teaching, not for "
-            "publication-grade group statistics.",
+            "Production pipelines (SPM unified segmentation, FSL FNIRT, ANTs SyN) add a "
+            "non-linear stage that lines up individual sulci. Niarb cannot do that without "
+            "shipping ANTs, so expect the outline and ventricles to match, not every gyrus.",
+            "Good for atlas lookups, seed placement and teaching; say 'affine normalisation' "
+            "in your methods.",
         ],
     }

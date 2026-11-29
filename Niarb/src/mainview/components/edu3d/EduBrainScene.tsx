@@ -19,6 +19,7 @@ import {
   type SurfaceLutEntry,
 } from './surfaceColors';
 import { resolveConnectome, type EduHub, type EduNetwork } from './eduConnectome';
+import { t } from '../../i18n';
 
 export interface MeshGeometryData {
   positions: Float32Array;
@@ -139,9 +140,9 @@ function HubSphere({
             }}
           >
             <div style={{ color: '#fff', fontSize: 11, fontWeight: 700 }}>{hub.name}</div>
-            <div style={{ color: '#cbd5e1', fontSize: 9, marginTop: 2 }}>{hub.role}</div>
-            <div style={{ color: '#94a3b8', fontSize: 8, marginTop: 3 }}>
-              MNI {hub.coordinates.join(', ')} · illustrative hub
+            <div style={{ color: '#cbd5e1', fontSize: 11, marginTop: 2 }}>{hub.role}</div>
+            <div style={{ color: '#a5b1c2', fontSize: 11, marginTop: 3 }}>
+              MNI ({hub.coordinates.join(', ')}) mm · {t('typical location')}
             </div>
           </div>
         </Html>
@@ -273,7 +274,30 @@ function Scene({
   );
 }
 
+let webglOk: boolean | null = null;
+/** Can this window draw 3D at all? (Remote desktops and some VMs cannot.) */
+function hasWebGL(): boolean {
+  if (webglOk === null) {
+    try {
+      const c = document.createElement('canvas');
+      webglOk = !!(c.getContext('webgl2') || c.getContext('webgl'));
+    } catch {
+      webglOk = false;
+    }
+  }
+  return webglOk;
+}
+
 export function EduBrainScene(props: SceneProps) {
+  if (!hasWebGL()) {
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-center text-sm text-viewer-text-muted" style={{ background: 'var(--viewer-bg)' }}>
+        <p className="max-w-sm">
+          {t('3D drawing (WebGL) is not available in this window — usually a graphics-driver or remote-desktop limit. The region and network lists on the side still work.')}
+        </p>
+      </div>
+    );
+  }
   return (
     <Canvas
       camera={{ position: [0, 220, 90], fov: 40, up: [0, 0, 1] }}
@@ -283,7 +307,7 @@ export function EduBrainScene(props: SceneProps) {
         toneMapping: THREE.ACESFilmicToneMapping,
         toneMappingExposure: 1.1,
       }}
-      style={{ background: '#0f172a' }}
+      style={{ background: 'var(--viewer-bg)' }}
     >
       <Scene {...props} />
     </Canvas>

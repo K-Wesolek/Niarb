@@ -54,10 +54,10 @@ async def samples_load(sample_id: str):
     if sample is None:
         raise HTTPException(status_code=404, detail="Sample not found")
 
-    src = sample["path"]
-    file_id = str(uuid.uuid4())
-    dest = UPLOAD_DIR / f"{file_id}_{Path(src).name}"
-    await asyncio.to_thread(shutil.copyfile, src, dest)
+    # Samples are opened in place (they are read-only and never modified);
+    # the pipeline copies what it needs into its own input/ folder.
+    dest = Path(sample["path"])
+    file_id = sample_id
     _p = {"sample_id": sample_id,
           "modality": sample.get("modality", "nifti"),
           "_primary_path": str(dest)}
@@ -72,7 +72,7 @@ async def samples_load(sample_id: str):
             ["sample", sample_id],
             ["modality", sample.get("modality", "nifti")],
             ["description", sample.get("description", "")],
-            ["copied to", str(dest)],
+            ["file", str(dest)],
         ])],
         code=snippet_for("load_sample", str(dest), _p),
     )

@@ -1,0 +1,69 @@
+{
+  "bold_mc": {
+    "output_path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_task-rest_bold_mc.nii.gz",
+    "metrics": {
+      "n_volumes": 300,
+      "reference_volume": "mean",
+      "mean_fd_mm": 0.2544,
+      "max_fd_mm": 1.0962,
+      "n_vols_fd_gt_0p2": 191,
+      "n_vols_fd_gt_0p5": 11,
+      "max_translation_mm": 0.5536,
+      "max_rotation_deg": 0.1618,
+      "mask_voxels": 54148
+    },
+    "sidecars": [
+      {
+        "kind": "motion_params",
+        "path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_task-rest_bold_mc_motion.tsv"
+      }
+    ],
+    "note": "Estimated six rigid-body parameters (3 translations in mm, 3 rotations in radians) for every volume and resampled each volume back onto the reference, so the brain stays still across the run. The parameters and the framewise displacement were saved next to the output as sub-019_task-rest_bold_mc_motion.tsv.",
+    "limitations": [
+      "Niarb's \"realign & unwarp\" does the realign half only. True unwarping removes the movement-by-susceptibility interaction, and that needs a fieldmap (or a reverse-phase-encode pair) to know how the EPI is distorted. Without one, no tool \u2014 Niarb, SPM or FSL \u2014 can unwarp your data; SPM's Unwarp additionally estimates a movement-related distortion model that Niarb does not implement.",
+      "What you get is 6-parameter rigid-body realignment plus the motion parameters and framewise displacement that let you judge how much motion there was."
+    ],
+    "changed": {
+      "metric": "mean_abs_diff",
+      "value": 29.387345646323016,
+      "identical": false
+    },
+    "_seconds": 86.9,
+    "_params": {
+      "reference_volume": "mean",
+      "smoothing_sigma_mm": 2.0,
+      "interpolation_order": 3
+    }
+  },
+  "bold_sm": {
+    "output_path": "/home/krzysztof/Desktop/masters-main/niarb_vs_fsl/niarb_out/sub-019_task-rest_bold_mc_sm.nii.gz",
+    "metrics": {
+      "fwhm_mm": 6.0,
+      "intensity_std_before": 8367.299,
+      "intensity_std_after": 8017.957,
+      "mean_abs_diff": 590.4462
+    },
+    "sidecars": [],
+    "note": "Blurred the image with a 6 mm FWHM Gaussian kernel. Neighbouring voxels were averaged together, so random noise drops and the intensity standard deviation falls.",
+    "limitations": [
+      "Smoothing trades spatial resolution for signal-to-noise.",
+      "Smoothing more than about twice your voxel size starts to merge neighbouring regions together."
+    ],
+    "changed": {
+      "metric": "mean_abs_diff",
+      "value": 590.4458765478997,
+      "identical": false
+    },
+    "_seconds": 25.4,
+    "_params": {
+      "fwhm": 6
+    }
+  },
+  "bold_outliers": {
+    "n_flagged": 12,
+    "thresholds": {
+      "fd_mm": 0.5,
+      "std_dvars": 1.5
+    }
+  }
+}

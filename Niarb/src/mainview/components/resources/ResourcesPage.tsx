@@ -21,12 +21,13 @@ import {
 import { PageLayout } from '../layout/PageLayout';
 import { api } from '../../services/api';
 import {
-  NIARB_STACK_NOTE,
+  niarbStackNote,
   NIARB_STACK_URL,
   RESOURCE_TOOLS,
   type ResourceTool,
 } from './resourcesContent';
 import { usePersistentState } from '../../stores/uiStateStore';
+import { t as tr } from '../../i18n';
 
 function LinkRow({ tool }: { tool: ResourceTool }) {
   const [copied, setCopied] = useState(false);
@@ -38,7 +39,7 @@ function LinkRow({ tool }: { tool: ResourceTool }) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      setFailed('Could not reach the clipboard — the address is written out above.');
+      setFailed(tr('Could not reach the clipboard — the address is written out above.'));
     }
   };
 
@@ -48,7 +49,7 @@ function LinkRow({ tool }: { tool: ResourceTool }) {
       await api.openUrl(tool.url);
     } catch (err) {
       setFailed(
-        `${(err as Error).message}. The address is written out here so you can copy it by hand.`,
+        `${(err as Error).message}. ${tr('The address is written out here so you can copy it by hand.')}`,
       );
     }
   };
@@ -62,17 +63,18 @@ function LinkRow({ tool }: { tool: ResourceTool }) {
       <div className="flex items-center gap-2">
         <button
           onClick={open}
-          className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-lg bg-accent text-white hover:opacity-90 transition-opacity"
+          className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg bg-accent text-on-accent hover:opacity-90 transition-opacity"
         >
           <ExternalLink size={12} />
-          Open {tool.urlLabel}
+          {tr('Open {name}', { name: tool.urlLabel })}
         </button>
+        <span className="text-[11px] text-ink-muted">{tr('opens in your browser · needs internet')}</span>
         <button
           onClick={copy}
           className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-lg bg-surface-3 text-ink hover:bg-surface transition-colors"
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
-          {copied ? 'Copied' : 'Copy link'}
+          {copied ? tr('Copied') : tr('Copy link')}
         </button>
       </div>
       {failed && <p className="text-[11px] text-signal-warn">{failed}</p>}
@@ -112,8 +114,8 @@ function ToolCard({
           <p className="text-xs leading-relaxed text-ink">{tool.what}</p>
 
           <div>
-            <h4 className="text-[10px] uppercase tracking-wide text-ink-muted mb-1">
-              What it is genuinely good at
+            <h4 className="text-[11px] uppercase tracking-wide text-ink-muted mb-1">
+              {tr('What it is genuinely good at')}
             </h4>
             <ul className="space-y-1">
               {tool.goodAt.map((item) => (
@@ -126,15 +128,15 @@ function ToolCard({
           </div>
 
           <div className="rounded-lg bg-accent-soft/40 border border-line-soft p-2.5">
-            <h4 className="text-[10px] uppercase tracking-wide text-ink-muted mb-1">
-              How it relates to Niarb
+            <h4 className="text-[11px] uppercase tracking-wide text-ink-muted mb-1">
+              {tr('How it relates to Niarb')}
             </h4>
             <p className="text-xs leading-relaxed text-ink">{tool.relationToNiarb}</p>
           </div>
 
           <div>
-            <h4 className="text-[10px] uppercase tracking-wide text-ink-muted mb-1">
-              Before you install it
+            <h4 className="text-[11px] uppercase tracking-wide text-ink-muted mb-1">
+              {tr('Before you install it')}
             </h4>
             <p className="text-xs leading-relaxed text-ink-muted">{tool.practical}</p>
           </div>
@@ -156,14 +158,14 @@ export function ResourcesPage() {
 
   return (
     <PageLayout
-      title="Resources"
-      subtitle="The established tools — what each is for, and where Niarb hands over to it."
+      title={tr('Resources')}
+      subtitle={tr('The established tools — what each is for, and where Niarb hands over to it.')}
       actions={
         <button
           onClick={() => setExpanded(allOpen ? [] : RESOURCE_TOOLS.map((t) => t.id))}
           className="px-3 py-1.5 text-xs rounded-lg bg-surface-3 text-ink hover:bg-surface-2 transition-colors"
         >
-          {allOpen ? 'Collapse all' : 'Expand all'}
+          {allOpen ? tr('Collapse all') : tr('Expand all')}
         </button>
       }
     >
@@ -171,9 +173,8 @@ export function ResourcesPage() {
         <div className="flex gap-3 rounded-xl border border-line bg-surface-2 p-3">
           <WifiOff size={16} className="text-ink-muted flex-shrink-0 mt-0.5" />
           <p className="text-xs leading-relaxed text-ink-muted">
-            Niarb never goes online. Nothing on this page is fetched — every address is written
-            out so you can read or copy it offline, and <span className="text-ink">Open</span>{' '}
-            simply hands the link to your own browser.
+            {tr('Niarb never goes online. Nothing on this page is fetched — every address is written out so you can read or copy it offline, and')}{' '}<span className="text-ink">{tr('Open')}</span>{' '}
+            {tr('simply hands the link to your own browser.')}
           </p>
         </div>
 
@@ -189,8 +190,8 @@ export function ResourcesPage() {
         <div className="flex gap-3 rounded-xl border border-line bg-surface-2 p-3">
           <BookOpen size={16} className="text-ink-muted flex-shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <h3 className="text-xs font-semibold text-ink">What Niarb itself runs on</h3>
-            <p className="text-xs leading-relaxed text-ink-muted">{NIARB_STACK_NOTE}</p>
+            <h3 className="text-xs font-semibold text-ink">{tr('What Niarb itself runs on')}</h3>
+            <p className="text-xs leading-relaxed text-ink-muted">{niarbStackNote()}</p>
             <code className="text-[11px] text-ink-muted break-all">{NIARB_STACK_URL}</code>
           </div>
         </div>

@@ -11,6 +11,7 @@ import { BookOpen, Crosshair, Info } from 'lucide-react';
 import { cssColor, selectionCoverage, type SurfaceLabels, type SurfaceLutEntry } from './surfaceColors';
 import { networkNote } from './eduAtlasCopy';
 import { networkById, type EduNetwork } from './eduConnectome';
+import { t, tb } from '../../i18n';
 
 interface Props {
   surface: SurfaceLabels | null;
@@ -40,11 +41,11 @@ function CanonicalNetworkCard({ network }: { network: EduNetwork }) {
       </h3>
       <p className="text-[11px] leading-snug text-ink">{network.summary}</p>
       <p className="text-[11px] leading-snug text-ink-muted">
-        <span className="font-medium text-ink">Watch out: </span>
+        <span className="font-medium text-ink">{t('Watch out:')}{' '}</span>
         {network.caveat}
       </p>
       <div className="pt-1 border-t border-line-soft space-y-1">
-        <p className="text-[10px] uppercase tracking-wide text-ink-muted">Hubs drawn</p>
+        <p className="text-[11px] uppercase tracking-wide text-ink-muted">{t('Hubs drawn')}</p>
         {network.hubs.map((h) => (
           <div key={h.id} className="text-[11px]">
             <span className="text-ink font-medium">{h.abbreviation}</span>{' '}
@@ -52,8 +53,8 @@ function CanonicalNetworkCard({ network }: { network: EduNetwork }) {
           </div>
         ))}
       </div>
-      <p className="text-[10px] text-signal-warn">
-        Canonical / educational — textbook anatomy, not measured from any scan.
+      <p className="text-[11px] text-signal-warn">
+        {t('From the literature — not measured from any scan, including yours.')}
       </p>
     </section>
   );
@@ -74,14 +75,12 @@ export function EduInfoPanel({ surface, picked, selection, focusedNetwork }: Pro
       <section className="bg-surface-2 border border-line rounded-xl p-3 space-y-2.5">
         <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">
           <Crosshair size={13} />
-          Under your click
+          {t('Under your click')}
         </h3>
 
         {!picked && (
           <p className="text-[11px] text-ink-muted leading-snug">
-            Click anywhere on the cortex. Niarb reads the atlas value at that exact
-            vertex — no nearest-region guessing, so a click on unlabelled cortex
-            honestly reports nothing there.
+            {t('Click anywhere on the cortex. Niarb reads the atlas value at that exact vertex — no nearest-region guessing, so a click on unlabelled cortex honestly reports nothing there.')}
           </p>
         )}
 
@@ -92,27 +91,27 @@ export function EduInfoPanel({ surface, picked, selection, focusedNetwork }: Pro
                 className="w-4 h-4 rounded border border-black/20 flex-shrink-0"
                 style={{ background: cssColor(picked.color) }}
               />
-              <span className="text-sm font-semibold text-ink">{picked.name}</span>
+              <span className="text-sm font-semibold text-ink">{tb(picked.name)}</span>
             </div>
             {note && <p className="text-[11px] leading-snug text-ink">{note}</p>}
             <div className="space-y-1 pt-1 border-t border-line-soft">
-              <Fact label="Atlas value" value={picked.index} />
+              <Fact label={t('Atlas value')} value={picked.index} />
               {coverage && (
                 <Fact
-                  label="Surface covered"
-                  value={`${coverage.pct.toFixed(1)}% (${coverage.nSelected.toLocaleString()} vertices)`}
+                  label={t('Surface covered')}
+                  value={`${coverage.pct.toFixed(1)}% (${t('{n} vertices', { n: coverage.nSelected.toLocaleString() })})`}
                 />
               )}
               {nodes.map((n) => (
                 <Fact
                   key={n.key}
-                  label={`Centre of mass (${n.hemi})`}
+                  label={t('Centre of mass ({hemi})', { hemi: t(n.hemi) })}
                   value={<span className="font-mono">{n.coordinates.join(', ')}</span>}
                 />
               ))}
               <Fact
-                label="In selection"
-                value={selection.includes(picked.index) ? 'yes — lit' : 'no'}
+                label={t('In selection')}
+                value={selection.includes(picked.index) ? t('yes — lit') : t('no')}
               />
             </div>
           </>
@@ -127,20 +126,20 @@ export function EduInfoPanel({ surface, picked, selection, focusedNetwork }: Pro
         <section className="bg-surface-2 border border-line rounded-xl p-3 space-y-2">
           <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">
             <Info size={13} />
-            How this picture was made
+            {t('How this picture was made')}
           </h3>
           <div className="space-y-1">
-            <Fact label="Surface" value={`${surface.mesh} pial (bundled)`} />
-            <Fact label="Vertices" value={surface.n_vertices.toLocaleString()} />
-            <Fact label="Atlas" value={surface.atlas_name} />
-            <Fact label="Sampling" value={surface.sampling.method} />
+            <Fact label={t('Surface')} value={`${surface.mesh} pial (${t('bundled')})`} />
+            <Fact label={t('Vertices')} value={surface.n_vertices.toLocaleString()} />
+            <Fact label={t('Atlas')} value={tb(surface.atlas_name)} />
+            <Fact label={t('Sampling')} value={tb(surface.sampling.method)} />
             <Fact
-              label="Interpolation"
+              label={t('Interpolation')}
               value={`${surface.sampling.interpolation}, r = ${surface.sampling.radius_mm} mm`}
             />
-            <Fact label="Unlabelled" value={`${surface.unlabelled_pct}%`} />
+            <Fact label={t('Unlabelled')} value={`${surface.unlabelled_pct}%`} />
           </div>
-          <p className="text-[10px] leading-snug text-ink-muted">{surface.caveat}</p>
+          <p className="text-[11px] leading-snug text-ink-muted">{tb(surface.caveat)}</p>
         </section>
       )}
     </div>

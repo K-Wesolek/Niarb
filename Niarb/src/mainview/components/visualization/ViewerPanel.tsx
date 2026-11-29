@@ -8,6 +8,7 @@ import { useOverlayStore } from '../../stores/overlayStore';
 import type { PanelId } from '../../stores/overlayStore';
 import { extractTimeseries } from '../../services/niftiLoader';
 import type { DatasetFile, NiftiVolume } from '../../types';
+import { t as tr } from '../../i18n';
 
 export interface PanelCrosshair {
   x: number;
@@ -98,21 +99,21 @@ export function ViewerPanel({
   return (
     <div className="flex flex-col min-h-0 gap-2">
       <div className="flex items-center gap-2 px-2 py-1 bg-surface-2 border border-line rounded-lg text-[11px] text-ink-muted flex-shrink-0">
-        <span className="font-semibold text-ink">Panel {panel}</span>
+        <span className="font-semibold text-ink">{tr('Panel {p}', { p: panel })}</span>
         {!compact && files.length > 0 && (
           <select
             value={file?.id || ''}
             onChange={(e) => onSelectFile(e.target.value)}
             className="min-w-0 flex-1 text-[11px] border border-line rounded px-1 py-0.5 bg-surface text-ink"
           >
-            <option value="">— choose a file —</option>
+            <option value="">{tr('— choose a file —')}</option>
             {files.filter((f) => f.origin !== 'preprocessed').map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
               </option>
             ))}
             {files.some((f) => f.origin === 'preprocessed') && (
-              <optgroup label="Preprocessed outputs">
+              <optgroup label={tr('Preprocessed outputs')}>
                 {files.filter((f) => f.origin === 'preprocessed').map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.name}
@@ -122,8 +123,8 @@ export function ViewerPanel({
             )}
           </select>
         )}
-        <span className="ml-auto tabular-nums">
-          ({crosshair.x}, {crosshair.y}, {crosshair.z})
+        <span className="ml-auto tabular-nums" title={tr('Crosshair position in the file\'s voxel indices')}>
+          {tr('vox')} ({crosshair.x}, {crosshair.y}, {crosshair.z})
         </span>
         {regionLabel && (
           <span className="text-accent font-medium truncate max-w-[160px]" title={regionLabel}>
@@ -132,10 +133,10 @@ export function ViewerPanel({
         )}
       </div>
 
-      <div className="flex-1 relative rounded-lg border border-line overflow-hidden min-h-[360px] bg-black">
+      <div className="flex-1 relative rounded-lg border border-line overflow-hidden min-h-[320px] bg-black">
         {layers.length === 0 ? (
           <div className="w-full h-full flex items-center justify-center text-xs text-ink-muted px-6 text-center">
-            Nothing loaded in this panel. Pick a file above, or add a layer.
+            {tr('Nothing loaded in this panel. Pick a file above, or add a layer.')}
           </div>
         ) : (
           <NiiVueViewer
@@ -156,16 +157,16 @@ export function ViewerPanel({
         <div className="flex-shrink-0 bg-surface-2 rounded-lg border border-line overflow-hidden">
           <div className="flex items-center gap-2 px-2 py-1 border-b border-line">
             <span className="text-[11px] font-medium text-ink">BOLD</span>
-            <span className="text-[10px] text-ink-muted">
-              ({crosshair.x}, {crosshair.y}, {crosshair.z})
+            <span className="text-[11px] text-ink-muted">
+              {tr('vox')} ({crosshair.x}, {crosshair.y}, {crosshair.z})
             </span>
-            <span className="text-[10px] text-signal-warn font-mono">
+            <span className="text-[11px] text-signal-warn font-mono">
               t={timepoint}/{totalTimepoints - 1}
             </span>
             <button
               onClick={() => setPlaying((p) => !p)}
               className="p-0.5 text-ink-muted hover:text-accent"
-              title={playing ? 'Pause' : 'Play through the timepoints'}
+              title={playing ? tr('Pause') : tr('Play through the volumes')} aria-label={playing ? tr('Pause') : tr('Play through the volumes')}
             >
               {playing ? <Pause size={11} /> : <Play size={11} />}
             </button>

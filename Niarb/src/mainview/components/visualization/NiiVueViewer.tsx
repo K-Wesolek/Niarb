@@ -5,6 +5,7 @@ import { urlForLayer, visibleLayers } from '../../stores/overlayStore';
 import type { OverlayLayer } from '../../stores/overlayStore';
 import type { NiftiVolume } from '../../types';
 import { affineOf, fileVoxelToMm, mmToFileVoxel } from './voxelSpace';
+import { t } from '../../i18n';
 
 export interface AtlasLabel {
   index: number;
@@ -180,7 +181,7 @@ function NiiVueCanvas({
       })
       .catch((err) => {
         console.error('NiiVue init failed:', err);
-        setError('Failed to initialize the WebGL viewer. Does this machine have WebGL2?');
+        setError(t('Failed to initialize the WebGL viewer. Does this machine have WebGL2?'));
       });
 
     return () => {
@@ -233,12 +234,11 @@ function NiiVueCanvas({
         if (file) return NVImage.loadFromFile({ file, ...common } as any);
         if (fallbackVolume) return buildNVImageFromVolume(fallbackVolume, layer);
         throw new Error(
-          `"${layer.label}" is no longer in memory. Re-load it on the Setup page, ` +
-            'or add it from disk — Niarb will not silently show something else.',
+          t('“{label}” is no longer in memory. Re-load it on the Setup page, or add it from disk — Niarb will not silently show something else.', { label: layer.label }),
         );
       }
       const url = urlForLayer(layer);
-      if (!url) throw new Error(`No source for layer "${layer.label}"`);
+      if (!url) throw new Error(t('No source for layer “{label}”', { label: layer.label }));
       const opts: Record<string, unknown> = { url, ...common };
       // cal_min/cal_max = the display window. Leaving them at 0/0 lets NiiVue
       // auto-window from the data, which is what an anatomical base wants.
@@ -288,7 +288,7 @@ function NiiVueCanvas({
           failed =
             err instanceof Error
               ? err.message
-              : `"${layer.label}" could not be loaded. Is the backend running?`;
+              : t('“{label}” could not be loaded. Is the analysis engine running?', { label: layer.label });
         }
       }
       if (cancelled) return;
@@ -490,7 +490,7 @@ function NiiVueCanvas({
       <canvas ref={canvasRef} className="w-full h-full" />
       {loading && (
         <div className="absolute top-2 right-2 bg-black/70 text-white text-xs px-2 py-1 rounded">
-          Loading layer…
+          {t('Loading layer…')}
         </div>
       )}
       {layerError && (

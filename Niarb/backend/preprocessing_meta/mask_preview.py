@@ -61,7 +61,8 @@ def render_mask_preview(file_path: str, parameters: dict) -> dict:
          (nx, ny), zooms[1] / zooms[0]),
     ]
 
-    fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.8), facecolor="#0b0d12")
+    dpi = 110
+    fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.8), facecolor="#0b0d12", dpi=dpi)
     for ax, (title, sl, ml, box, (w, h), aspect) in zip(axes, panels):
         ax.imshow(sl, cmap="gray", origin="lower", vmin=0, vmax=vmax, aspect=aspect,
                   interpolation="nearest")
@@ -79,8 +80,24 @@ def render_mask_preview(file_path: str, parameters: dict) -> dict:
         ax.set_title(title, color="#e6e8ee", fontsize=10)
         ax.axis("off")
     fig.tight_layout()
+    # Where each panel's image sits in the PNG, so the user can draw the box
+    # with the mouse: fractions of the PNG (origin top-left), the slice size
+    # in voxels, and which two of the six bounds each panel's axes control.
+    fig.canvas.draw()
+    W, H = fig.canvas.get_width_height()
+    axes_bounds = {"Sagittal": ([2, 3], [4, 5]), "Coronal": ([0, 1], [4, 5]), "Axial": ([0, 1], [2, 3])}
+    layout = []
+    for ax, (title, sl, _ml, _box, (w, h), _aspect) in zip(axes, panels):
+        bb = ax.get_window_extent()
+        hb, vb = axes_bounds[title]
+        layout.append({
+            "name": title,
+            "box": [float(bb.x0 / W), float(1.0 - bb.y1 / H), float(bb.x1 / W), float(1.0 - bb.y0 / H)],
+            "size": [int(w), int(h)],
+            "h_bounds": hb, "v_bounds": vb,
+        })
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=110, facecolor=fig.get_facecolor())
+    fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
     plt.close(fig)
 
     zooms_orig = [float(z) if z > 0 else 1.0 for z in img.header.get_zooms()[:3]]
@@ -93,4 +110,6 @@ def render_mask_preview(file_path: str, parameters: dict) -> dict:
         "mask_estimator": method,
         "mask_type": mask_type,
         "shape": [int(v) for v in img.shape],
+        "panels": layout,
+        "bounds": [float(b) for b in bounds],
     }

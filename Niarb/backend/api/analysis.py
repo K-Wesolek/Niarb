@@ -18,8 +18,8 @@ from api.core import (
     RESULTS_DIR,
     PLOTS_DIR,
     _analysis_semaphore,
-    broadcast_progress,
     _path_allowed,
+    analysis_dir,
     _resolved_aal_path,
     _resolved_atlas_path,
     record_data_op,
@@ -59,7 +59,6 @@ async def _run_analysis(task_id: str, config: dict):
 
     async with _analysis_semaphore:
         try:
-            await broadcast_progress(task_id, "loading", 0.1, "Loading data...")
             tasks[task_id]["progress"] = 0.1
             tasks[task_id]["message"] = "Loading data..."
 
@@ -142,13 +141,10 @@ async def _run_analysis(task_id: str, config: dict):
                                  dataset_files[0] if dataset_files else "", _params),
             )
 
-            await broadcast_progress(task_id, "complete", 1.0, "Analysis complete!")
-
         except Exception as e:
             tasks[task_id]["status"] = "failed"
             tasks[task_id]["message"] = str(e)
             logger.error(f"Analysis failed: {e}", exc_info=True)
-            await broadcast_progress(task_id, "error", 0, f"Failed: {str(e)}")
 
 
 @router.get("/analysis/status/{task_id}")
@@ -266,7 +262,7 @@ async def analysis_seed_correlation(config: dict):
         raise HTTPException(status_code=400, detail="file_path and seed [i,j,k] required")
 
     resolved = _path_allowed(file_path)
-    out_dir = RESULTS_DIR / "analysis"
+    out_dir = analysis_dir()
     try:
         result = await asyncio.to_thread(
             seed_voxel_correlation, str(resolved), seed, threshold, out_dir
@@ -420,7 +416,7 @@ def _extract_bold(file_path: str, atlas_id: str, timepoint: int | None) -> dict:
 # ===== Regions of interest (P3-3) =====
 
 def _roi_output_dir() -> Path:
-    d = RESULTS_DIR / "roi"
+    d = analysis_dir() / "roi"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -741,4 +737,102 @@ async def analysis_atlas_connectivity(config: dict):
         outputs_rich=_rich,
         code=snippet_for("connectivity_matrix", str(resolved), _p),
     )
+    return result
+
+
+# ===== Seed-based connectivity map with statistics (wizard hand-off) =====
+
+@router.get("/analysis/seed-presets")
+async def analysis_seed_presets():
+    from pipelines.seed_map import SEED_PRESETS
+
+    return {"presets": SEED_PRESETS}
+
+
+@router.post("/analysis/seed-map")
+async def analysis_seed_map(config: dict):
+    """Seed → voxel map: r, Fisher z and z-statistic maps + figures + notebook entry.
+
+    Input: {file_path, seed_mni?: [x,y,z] | preset?: id | seed_ijk?: [i,j,k] |
+            seed_mask?: path, radius_mm?: 6, r_threshold?: 0.3, mask_path?}
+    """
+    import uuid as _uuid
+
+    from pipelines.seed_map import SEED_PRESETS, render_seed_figures, seed_map
+
+    file_path = str(config.get("file_path") or "")
+    if not file_path:
+        raise HTTPException(status_code=400, detail="file_path is required")
+    resolved = _path_allowed(file_path)
+    preset = config.get("preset")
+    seed_mni = config.get("seed_mni")
+    label = str(config.get("label") or "")
+    if preset:
+        if preset not in SEED_PRESETS:
+            raise HTTPException(status_code=400, detail=f"Unknown seed preset '{preset}'")
+        seed_mni = SEED_PRESETS[preset]["mni"]
+        label = label or preset
+    if config.get("seed_mask"):
+        _path_allowed(config["seed_mask"])
+    radius = float(config.get("radius_mm", 6.0) or 6.0)
+    r_thr = float(config.get("r_threshold", 0.3) or 0.3)
+    task_id = "seedmap-" + _uuid.uuid4().hex[:8]
+    out_dir = analysis_dir() / task_id
+    try:
+        result = await asyncio.to_thread(
+            seed_map, str(resolved), seed_mni=seed_mni, seed_ijk=config.get("seed_ijk"),
+            seed_mask=config.get("seed_mask"), radius_mm=radius,
+            mask_path=config.get("mask_path"), output_dir=out_dir, r_threshold=r_thr,
+            label=label or "seed")
+        figs = await asyncio.to_thread(render_seed_figures, result, PLOTS_DIR / task_id,
+                                       label or result["seed"]["description"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("Seed map failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+    result["figures"] = [{**f, "url": f"/plots/{task_id}/{Path(f['path']).name}"} for f in figs]
+    st = result["stats"]
+    params = {"seed": result["seed"], "preset": preset, "radius_mm": radius,
+              "r_threshold": r_thr, "n_eff_method": "Bartlett (1946) / xDF-style"}
+    rich = [_out.image(f["path"], caption=f["caption"], url=f["url"]) for f in result["figures"]]
+    rich.append(_out.table("Seed map — what can be tracked here", [
+        ["Seed", result["seed"]["description"], f"{result['n_seed_voxels']} voxels"],
+        ["Volumes / effective samples", f"{st['n_volumes']} / {st['n_eff']}",
+         "autocorrelation lowers the independent samples"],
+        ["Peak r (outside the seed)", f"{st['r_peak']}", f"at MNI {st['peak_mni']}"],
+        ["Voxels with |r| ≥ " + str(r_thr), str(st["n_abs_r_ge_thr"]), "display threshold"],
+        ["Voxels p < 0.001 (uncorrected)", str(st["n_p001"]), f"|z| ≥ {st['z_p001']}, r ≈ {st['r_equiv_p001']}"],
+        ["Voxels FDR q < 0.05", str(st["n_fdr05"]),
+         f"|z| ≥ {st['z_fdr05']}, r ≈ {st['r_equiv_fdr05']}" if st["z_fdr05"] else "none survive"],
+    ], columns=["Measure", "Value", "Meaning"]))
+    rich.append(_out.text(
+        "The map is descriptive: it shows which signals resemble the seed in this run. "
+        "It inherits every preprocessing and denoising choice above it, and it cannot be "
+        "read without its threshold.", "How to read this map"))
+    code = (
+        "import numpy as np, nibabel as nib\n"
+        "from nilearn.maskers import NiftiSpheresMasker, NiftiMasker\n"
+        f"img = nib.load({str(resolved)!r})\n"
+        f"seed = NiftiSpheresMasker([{tuple(result['seed']['centre_mni'] or [])!r}], "
+        f"radius={radius!r}).fit_transform(img)[:, 0]\n"
+        "brain = NiftiMasker().fit(img)\n"
+        "Y = brain.transform(img)\n"
+        "Yc, s = Y - Y.mean(0), seed - seed.mean()\n"
+        "r = (s @ Yc) / (np.linalg.norm(s) * np.linalg.norm(Yc, axis=0))\n"
+        f"n_eff = {st['n_eff']}  # Bartlett-corrected effective samples\n"
+        "zstat = np.arctanh(r) * np.sqrt(n_eff - 3)\n"
+        "brain.inverse_transform(zstat).to_filename('seed_zstat.nii.gz')\n"
+        "from nilearn import plotting\n"
+        f"plotting.plot_stat_map(brain.inverse_transform(r), threshold={r_thr!r})\n"
+    )
+    record_data_op(
+        kind="seed_map",
+        label=f"Seed map · {label or result['seed']['description']}",
+        params=params, inputs=[str(resolved)], outputs=list(result["maps"].values()),
+        metrics=st,
+        why="Seed-based functional connectivity: which voxels rise and fall with the seed.",
+        outputs_rich=rich, code=code,
+    )
+    result.pop("affine", None)
     return result

@@ -91,14 +91,43 @@ def qc_runs(tmp_path_factory):
 
 # ===== registry =====
 
+WIZARD_DENOISE_QCS = {"denoise_confounds", "denoise_bandpass", "denoise_scrub"}
+
+
 def test_registry_matches_step_specs():
-    for step_id in QC_REGISTRY:
+    for step_id in set(QC_REGISTRY) - WIZARD_DENOISE_QCS:
         assert step_id in STEP_SPECS, f"{step_id} has QC but is not a real step"
     # SPEC-QC §4.2: these must NOT have a QC, and each must explain itself.
     for step_id in ("distortion_correction", "registration", "temporal_filtering"):
         assert step_id not in QC_REGISTRY
         assert NO_QC_REASONS.get(step_id), f"no reason given for {step_id}"
-    assert set(QC_REGISTRY) == set(STEP_INPUTS), "a registered QC is untested"
+    assert set(QC_REGISTRY) - WIZARD_DENOISE_QCS == set(STEP_INPUTS), "a registered QC is untested"
+
+
+@pytest.mark.parametrize("qc_id,opts,plots", [
+    ("denoise_confounds", {"bandpass": {"enabled": False}, "outliers": {"policy": "flag"},
+                           "confounds": {"global_signal": True}},
+     ["carpet_before_after", "fc_distribution"]),
+    ("denoise_bandpass", {"outliers": {"policy": "flag"}},
+     ["power_spectrum", "carpet_before_after"]),
+    ("denoise_scrub", {"outliers": {"policy": "censor", "std_dvars_thresh": 1.2}},
+     ["outlier_traces", "carpet_before_after", "fc_distribution"]),
+])
+def test_denoise_stage_qcs(tmp_path, qc_id, opts, plots):
+    """Each wizard denoising step gets its own, focused quality check."""
+    from pipelines import denoising as D
+
+    src = _sample("rest")
+    res = D.run(src, tmp_path, suffix=qc_id, **opts)
+    extras = {"detection": res["detection"], "mask_img": res["mask_img"],
+              "tr_s": res["metrics"]["tr_s"], "band_hz": res["metrics"]["band_hz"],
+              "policy": res["metrics"]["policy"], "run_metrics": res["metrics"]}
+    q = run_qc(qc_id, src, res["output_path"], task_id="t", extras=extras,
+               plots_dir=tmp_path / "plots")
+    assert q["status"] == "ok", q.get("error")
+    assert [p["name"] for p in q["plots"]] == plots
+    assert q["verdict"]["level"] in ("pass", "warn", "fail")
+    assert q["interpretation"].strip()
 
 
 def test_qc_applicable_endpoint(tmp_path, monkeypatch):
@@ -133,6 +162,8 @@ def test_qc_meta_unknown_step_explains_itself():
 REQUIRED_KEYS = {
     "step", "status", "title", "what_it_checks", "plots", "metrics",
     "interpretation", "code", "package", "references", "elapsed_s",
+    # pass / warn / fail against qc/thresholds.py (docs/wizard/WIZARD-UX-SPEC.md §10.1)
+    "verdict",
 }
 
 

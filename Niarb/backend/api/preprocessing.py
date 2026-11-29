@@ -16,7 +16,6 @@ from api.core import (
     tasks,
     RESULTS_DIR,
     _analysis_semaphore,
-    broadcast_progress,
     _register_output_root,
     _path_allowed,
     record_data_op,
@@ -211,10 +210,6 @@ async def _run_preprocessing(task_id: str, config: dict):
                         "Gated preprocessing step %s for %s (modality=%s): %s",
                         step, file_label, modality, reason,
                     )
-                    await broadcast_progress(
-                        task_id, step, progress,
-                        f"{step} skipped (not applicable to {modality})",
-                    )
                     continue
 
                 step_result = {
@@ -228,10 +223,6 @@ async def _run_preprocessing(task_id: str, config: dict):
                 }
                 step_results.append(step_result)
                 tasks[task_id]["steps"] = list(step_results)
-
-                await broadcast_progress(
-                    task_id, step, progress, f"Running {step} on {file_label}..."
-                )
 
                 # Update progress to show activity while step runs. A step that
                 # reports REAL progress (realignment, coregistration,
@@ -262,12 +253,6 @@ async def _run_preprocessing(task_id: str, config: dict):
                     step_result["message"] = message
                     tasks[task_id]["steps"] = list(step_results)
                     overall = (work_done - 1 + float(fraction)) / total_work
-                    try:
-                        asyncio.run_coroutine_threadsafe(
-                            broadcast_progress(task_id, step, overall, message), loop
-                        )
-                    except Exception:  # pragma: no cover - loop closing
-                        pass
 
                 step_input = current_input
                 try:
@@ -495,8 +480,6 @@ async def _run_preprocessing(task_id: str, config: dict):
     # Now the quality checks, so each one follows the step it measured.
     for _qc_res, _qc_step, _qc_in, _qc_out in pending_qc:
         _record_qc(_qc_res, _qc_step, _qc_in, _qc_out)
-
-    await broadcast_progress(task_id, "all", 1.0, msg)
 
 
 @router.post("/preprocessing/cancel/{task_id}")

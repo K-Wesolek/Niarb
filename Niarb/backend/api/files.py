@@ -2,7 +2,6 @@
 """
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, UploadFile, File
@@ -20,23 +19,60 @@ router = APIRouter()
 
 # ===== File Upload =====
 
+def _same_bytes(a: Path, b: Path, chunk: int = 1 << 20) -> bool:
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(chunk), fb.read(chunk)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+def short_copy_name(directory: Path, name: str) -> Path:
+    """``<n>_<name>`` with the smallest free ``n`` — short, readable, unique.
+
+    A long UUID prefix used to travel from the copy into every output file
+    name (``97755e47-…_sub-019_bold_mc_coreg…``). One number is enough to keep
+    two copies of the same name apart.
+    """
+    n = 1
+    while (directory / f"{n}_{name}").exists():
+        n += 1
+    return directory / f"{n}_{name}"
+
+
 @router.post("/upload")
 async def upload_file(file: UploadFile = File(...)):
-    """Upload a NIfTI or DICOM file."""
-    file_id = str(uuid.uuid4())
-    # Sanitize filename to prevent path traversal
-    raw_name = file.filename or f"{file_id}.nii"
+    """Copy a NIfTI file chosen in the browser into the workspace.
+
+    The desktop app opens files in place (``/pick-files``); this route is the
+    fallback for drag-and-drop, where the browser does not reveal the path.
+    """
+    raw_name = file.filename or "scan.nii.gz"
     safe_name = Path(raw_name).name  # strip directory components
-    filepath = UPLOAD_DIR / f"{file_id}_{safe_name}"
-
-    with open(filepath, "wb") as f:
-        content = await file.read()
-        f.write(content)
-
-    # Detect format
+    if not safe_name.endswith((".nii", ".nii.gz")):
+        raise HTTPException(status_code=400,
+                            detail="Niarb opens NIfTI files (.nii, .nii.gz). Convert DICOM "
+                                   "with dcm2niix first.")
+    filepath = short_copy_name(UPLOAD_DIR, safe_name)
+    tmp = filepath.with_name(filepath.name + ".part")
+    with open(tmp, "wb") as f:
+        while True:
+            chunk = await file.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+    # The same file uploaded again is reused instead of copied a second time.
+    size = tmp.stat().st_size
+    for prev in sorted(UPLOAD_DIR.glob(f"*_{safe_name}")):
+        if prev != tmp and prev.stat().st_size == size and _same_bytes(prev, tmp):
+            tmp.unlink()
+            filepath = prev
+            break
+    else:
+        tmp.rename(filepath)
+    file_id = filepath.name
     fmt = "nifti"
-    if safe_name.endswith(".dcm") or safe_name.endswith(".dicom"):
-        fmt = "dicom"
 
     _p = {"format": fmt, "filename": safe_name,
           "_primary_path": str(filepath)}

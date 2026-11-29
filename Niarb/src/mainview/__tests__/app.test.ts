@@ -203,7 +203,7 @@ describe('Affine Matrix Operations', () => {
     expect(inv).not.toBeNull();
     
     const point = [30, 40, 50];
-    const transformed = applyAffine(affine, ...point);
+    const transformed = applyAffine(affine, point[0], point[1], point[2]);
     const recovered = applyAffine(inv!, ...transformed);
     
     expect(recovered[0]).toBeCloseTo(point[0], 5);

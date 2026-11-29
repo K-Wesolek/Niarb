@@ -1,0 +1,27 @@
+step,metric,niarb,fsl,criterion,result,note
+brain_extraction,"Dice(mask Niarb, mask BET)",0.9526,(ref),>= 0.90,PASS,
+brain_extraction,brain volume [ml],1295,1380,within ±10% of BET,PASS,diff -6.1%
+segmentation,Dice CSF,0.6715,(ref),reported only,INFO,
+segmentation,CSF volume [ml] (sum of PVE/prob),164,249.3,reported only,INFO,diff -34.2%
+segmentation,Dice GM,0.8115,(ref),>= 0.70,PASS,
+segmentation,GM volume [ml] (sum of PVE/prob),697.6,573.6,reported only,INFO,diff +21.6%
+segmentation,Dice WM,0.8387,(ref),>= 0.70,PASS,
+segmentation,WM volume [ml] (sum of PVE/prob),433.6,556.6,reported only,INFO,diff -22.1%
+segmentation,volume order (largest→smallest),GM>WM>CSF,GM>WM>CSF,same order in both tools (expected GM>WM>CSF),PASS,
+bias_field,"CV of WM intensity, before (raw T1)",0.07297,0.07297,—,INFO,"common eroded WM core, 234269 voxels"
+bias_field,"CV of WM intensity, after",0.0598,0.03853,decreases in both tools (same direction),PASS,Niarb +18.0% / FSL +47.2% reduction
+normalisation,r with template [FSL MNI152 (6th gen)],0.5597,0.5516,|r_Niarb − r_FLIRT| ≤ 0.05 and r_Niarb > r_before,PASS,before: Niarb 0.225 / FSL 0.227
+normalisation,Dice brain vs template mask [FSL MNI152 (6th gen)],0.9708,0.951,reported only,INFO,before: Niarb 0.763 / FSL 0.777
+normalisation,r with template [Niarb MNI152 (nilearn 2009)],0.5351,0.5015,|r_Niarb − r_FLIRT| ≤ 0.05 and r_Niarb > r_before,PASS,before: Niarb 0.211 / FSL 0.211
+normalisation,Dice brain vs template mask [Niarb MNI152 (nilearn 2009)],0.9935,0.9578,reported only,INFO,before: Niarb 0.758 / FSL 0.771
+realignment,"Pearson r of FD time series (Power, r=50 mm)",0.9382,(ref),>= 0.90,PASS,"Niarb ref = mean volume, MCFLIRT ref = middle volume"
+realignment,mean FD [mm],0.2544,0.1893,reported only,INFO,
+realignment,volumes with FD > 0.5 mm,"11: [25, 79, 113, 170, 172, 182, 186, 188, 197, 291, 293]","2: [291, 293]",same volumes (Jaccard ≥ 0.80),FAIL,Jaccard 0.18
+realignment,"|r| per motion parameter (tx,ty,tz,rx,ry,rz)","0.93, 0.91, 0.96, 0.47, 0.83, 0.63",—,reported only (sign/axis conventions differ),INFO,
+qc_outliers,r FD trace (Niarb vs fsl_motion_outliers --fd),0.9382,(ref),reported only,INFO,
+qc_outliers,FD>0.5 flagged volumes,"11: [25, 79, 113, 170, 172, 182, 186, 188, 197, 291, 293]","2: [291, 293]",high agreement (Jaccard ≥ 0.80),FAIL,Jaccard 0.18
+qc_outliers,r DVARS trace (Niarb std-DVARS vs FSL DVARS),0.9465,(ref),reported only,INFO,"different normalisation; shape comparable, values not"
+qc_outliers,DVARS flagged volumes,"3: [291, 292, 293]","7: [113, 172, 184, 192, 291, 292, 293]",high agreement; differences explained by threshold,NOT COMPARABLE,"Jaccard 0.43; Niarb thr stdDVARS>1.5 (×median), FSL thr P75+1.5·IQR = 39.9"
+qc_outliers,total scrubbed volumes (FD ∪ DVARS),12,7,reported only,INFO,Jaccard 0.36
+smoothing,"estimated FWHM before [mm] (3dFWHMx ACF, detrended)",3.858,3.971,—,INFO,
+smoothing,estimated FWHM after 6 mm kernel [mm],11.85,11.81,both increase; Niarb within ±10% of FSL,PASS,√(before²+6²) = 7.13 / 7.20

@@ -7,11 +7,13 @@
  * generated from a run, so none of it may state a result.
  */
 import type { DenoisingRunConfig, OutlierPolicy } from '../../types';
+import { bilingual, t } from '../../i18n';
+import { MEASURE_COPY_PL, PANEL_NOTES_PL, POLICY_COPY_PL } from './denoisingCopy.pl';
 
-export const POLICY_COPY: Record<
-  OutlierPolicy,
-  { label: string; what: string; when: string; cost: string }
-> = {
+export type PolicyCopy = { label: string; what: string; when: string; cost: string };
+export type PanelNotes = Record<'outliers' | 'dvarsEcho' | 'bandpass' | 'confounds' | 'globalSignal', string>;
+
+const POLICY_COPY_EN: Record<OutlierPolicy, PolicyCopy> = {
   flag: {
     label: 'Flag only',
     what: 'Nothing is removed. The bad volumes are listed and drawn, and the file keeps all of them.',
@@ -32,7 +34,9 @@ export const POLICY_COPY: Record<
   },
 };
 
-export const MEASURE_COPY: Record<string, { label: string; what: string }> = {
+export const POLICY_COPY = bilingual(POLICY_COPY_EN, POLICY_COPY_PL);
+
+const MEASURE_COPY_EN: Record<string, { label: string; what: string }> = {
   fd_mm: {
     label: 'Framewise displacement',
     what: 'How far the head moved between one volume and the next, in millimetres (Power et al. 2012, 50 mm head radius). Needs the motion file that Realign & unwarp writes.',
@@ -47,7 +51,9 @@ export const MEASURE_COPY: Record<string, { label: string; what: string }> = {
   },
 };
 
-export const PANEL_NOTES = {
+export const MEASURE_COPY = bilingual(MEASURE_COPY_EN, MEASURE_COPY_PL);
+
+const PANEL_NOTES_EN: PanelNotes = {
   outliers:
     'Every volume is checked three ways: how far the head moved (FD), how much the image changed from one volume to the next (DVARS), and whether the whole brain got suddenly brighter or darker. A volume is thrown out when any of these crosses its line.',
   dvarsEcho:
@@ -58,7 +64,8 @@ export const PANEL_NOTES = {
     'Confound regression removes signals you can measure but do not want: head-motion parameters, the mean signal in white matter and CSF, or data-driven CompCor components. They all go into ONE regression together with the filter, never a second pass.',
   globalSignal:
     'Global signal regression sharpens spatial contrast but mathematically forces some correlations negative (Murphy et al. 2009). Leave it off unless you know why you want it.',
-} as const;
+};
+export const PANEL_NOTES = bilingual(PANEL_NOTES_EN, PANEL_NOTES_PL);
 
 /** The request the page starts from — the backend's own defaults, mirrored. */
 export function defaultConfig(filePath: string): DenoisingRunConfig {
@@ -98,13 +105,13 @@ export function confoundAvailability(available: string[]): Record<
     compcor_n: { enabled: true },
     motion: has('motion')
       ? { enabled: true }
-      : { enabled: false, reason: 'No <base>_mc_motion.tsv next to this file — run Realign & unwarp first.' },
+      : { enabled: false, reason: t('No <base>_mc_motion.tsv next to this file — run Realign & unwarp first.') },
     motion_derivatives: has('motion_derivatives')
       ? { enabled: true }
-      : { enabled: false, reason: 'Needs the same motion file as the motion regressors.' },
+      : { enabled: false, reason: t('Needs the same motion file as the motion regressors.') },
     wm_csf: has('wm_csf')
       ? { enabled: true }
-      : { enabled: false, reason: 'No tissue segmentation next to this file — run Tissue segmentation first.' },
+      : { enabled: false, reason: t('No tissue segmentation next to this file — run Tissue segmentation first.') },
     global_signal: { enabled: true },
   };
 }
@@ -113,9 +120,9 @@ export function confoundAvailability(available: string[]): Record<
 export function describeRequest(config: DenoisingRunConfig): string {
   const bits: string[] = [];
   if (config.bandpass.enabled) {
-    bits.push(`band-pass ${config.bandpass.low_hz}–${config.bandpass.high_hz} Hz`);
+    bits.push(t('band-pass {lo}–{hi} Hz', { lo: config.bandpass.low_hz, hi: config.bandpass.high_hz }));
   } else {
-    bits.push('no filtering');
+    bits.push(t('no filtering'));
   }
   if (config.outliers.enabled) {
     const measures = [
@@ -125,15 +132,18 @@ export function describeRequest(config: DenoisingRunConfig): string {
     ].filter(Boolean);
     bits.push(
       measures.length
-        ? `${POLICY_COPY[config.outliers.policy].label.toLowerCase()} volumes where ${measures.join(' or ')}`
-        : 'outlier detection on, but every measure switched off',
+        ? t('{policy} volumes where {measures}', {
+            policy: POLICY_COPY[config.outliers.policy].label.toLowerCase(),
+            measures: measures.join(t(' or ')),
+          })
+        : t('outlier detection on, but every measure switched off'),
     );
   } else {
-    bits.push('no outlier check');
+    bits.push(t('no outlier check'));
   }
   const conf = Object.entries(config.confounds)
     .filter(([, v]) => (typeof v === 'number' ? v > 0 : Boolean(v)))
     .map(([k]) => k);
-  if (conf.length) bits.push(`regress ${conf.join(', ')}`);
+  if (conf.length) bits.push(t('regress {list}', { list: conf.join(', ') }));
   return bits.join(' · ');
 }

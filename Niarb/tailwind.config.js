@@ -14,6 +14,7 @@ export default {
 				accent: 'var(--accent)',
 				'accent-soft': 'var(--accent-soft)',
 				'accent-text': 'var(--accent-text)',
+				'on-accent': 'var(--on-accent)',
 				'signal-pos': 'var(--signal-pos)',
 				'signal-neg': 'var(--signal-neg)',
 				'signal-warn': 'var(--signal-warn)',

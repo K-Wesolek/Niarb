@@ -220,7 +220,9 @@ def run_preprocessing_pipeline(
     elif step == "bias_field_correction":
         result = steps_spatial.bias_field_correction(img, parameters, output_dir, out_name, base_name)
     elif step == "skull_stripping":
-        result = steps_spatial.brain_extraction(img, parameters, output_dir, out_name, base_name)
+        result = steps_spatial.brain_extraction(
+            img, parameters, output_dir, out_name, base_name, progress_cb=progress_cb
+        )
     elif step == "tissue_segmentation":
         result = steps_spatial.tissue_segmentation(img, parameters, output_dir, out_name, base_name)
     elif step == "slice_timing":

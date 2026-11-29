@@ -28,7 +28,6 @@ from api.core import (
     RESULTS_DIR,
     PLOTS_DIR,
     _analysis_semaphore,
-    broadcast_progress,
     _register_output_root,
     _path_allowed,
     record_data_op,
@@ -150,12 +149,6 @@ async def _run_denoising(task_id: str, file_path: str, out_dir: Path, cfg: dict)
     def _progress(fraction: float, message: str) -> None:
         task["progress"] = max(0.0, min(1.0, float(fraction)))
         task["message"] = message
-        try:
-            asyncio.run_coroutine_threadsafe(
-                broadcast_progress(task_id, "denoising", float(fraction), message), loop
-            )
-        except Exception:  # pragma: no cover - loop closing
-            pass
 
     # Fall back to the sidecars sitting next to the input when the caller did
     # not name them explicitly — that is where preprocessing wrote them.
@@ -182,12 +175,10 @@ async def _run_denoising(task_id: str, file_path: str, out_dir: Path, cfg: dict)
                 "status": "failed", "progress": 1.0,
                 "message": exc.message, "error": exc.payload(),
             })
-            await broadcast_progress(task_id, "denoising", 1.0, exc.message)
             return
         except Exception as exc:
             logger.error("Denoising failed for %s: %s", file_path, exc, exc_info=True)
             task.update({"status": "failed", "progress": 1.0, "message": str(exc)})
-            await broadcast_progress(task_id, "denoising", 1.0, str(exc))
             return
 
         detection = result.pop("detection", None)
@@ -301,8 +292,6 @@ async def _run_denoising(task_id: str, file_path: str, out_dir: Path, cfg: dict)
         # rendered, and the operation recorded for the notebook.
         task.update({"status": "completed", "progress": 1.0,
                      "message": "Denoising complete."})
-
-    await broadcast_progress(task_id, "denoising", 1.0, "Denoising complete.")
 
 
 @router.get("/denoising/status/{task_id}")

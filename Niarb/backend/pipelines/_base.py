@@ -39,34 +39,72 @@ class StepNotApplicableError(Exception):
         super().__init__(f"{step} not applicable: {reason}")
 
 
-def save_nifti(data, affine, header, path) -> str:
-    """Write a float32 NIfTI, preserving the source header (and its TR).
+def _compact_ok(data: np.ndarray) -> bool:
+    """Can ``data`` be stored as scaled int16 without losing anything that matters?
 
-    The on-disk dtype is forced to float32: most bundled/clinical NIfTIs are
-    int16, and inheriting that would quantise every processed volume back to
-    integers, silently throwing away the very changes the step just made.
+    Scaled int16 (value = stored * scl_slope + scl_inter) keeps 65 536 levels
+    across the data range — for MRI intensities that is far below the thermal
+    noise (BOLD at tSNR 60 has a noise SD of ~1.5 % of the mean; one int16 step
+    is ~0.002 % of the range). It is how scanners and SPM write images, and it
+    makes a 4D run ~3-4x smaller than float32. NaN maps (statistical maps with
+    transparent background) and data whose range is dominated by a few extreme
+    voxels stay float32.
     """
-    img = nib.Nifti1Image(np.asarray(data, dtype=np.float32), affine, header)
-    img.set_data_dtype(np.float32)
-    img.header["scl_slope"] = 1.0
-    img.header["scl_inter"] = 0.0
+    if data.size == 0 or not np.issubdtype(data.dtype, np.floating):
+        return False
+    sample = data.ravel()[:: max(1, data.size // 2_000_000)]
+    if not np.isfinite(sample).all():
+        return False
+    lo, hi = float(sample.min()), float(sample.max())
+    if hi <= lo:
+        return False
+    p_lo, p_hi = np.percentile(sample, [0.01, 99.99])
+    # if 99.98 % of the voxels use less than 1 % of the range, the int16 step
+    # would be coarse for them — keep float.
+    return (p_hi - p_lo) >= 0.01 * (hi - lo)
+
+
+def save_nifti(data, affine, header, path, storage: str = "auto") -> str:
+    """Write a processed volume, preserving the source header (and its TR).
+
+    ``storage="auto"`` writes scaled int16 when that is lossless in practice
+    (see :func:`_compact_ok`), otherwise float32. Never plain int16 without a
+    scale factor: that would round every processed value to an integer and
+    silently throw away the very changes the step just made.
+    """
+    arr = np.asarray(data, dtype=np.float32)
+    img = nib.Nifti1Image(arr, affine, header)
+    if storage == "float32" or not _compact_ok(arr):
+        img.set_data_dtype(np.float32)
+        img.header["scl_slope"] = 1.0
+        img.header["scl_inter"] = 0.0
+    else:
+        img.set_data_dtype(np.int16)
+        img.header["scl_slope"] = np.nan  # nibabel computes slope/intercept
+        img.header["scl_inter"] = np.nan
     nib.save(img, str(path))
     return str(path)
 
 
-def save_volume(data, affine, path, tr: float | None = None) -> str:
-    """Write a float32 NIfTI on a NEW grid, deriving zooms from ``affine``.
+def save_volume(data, affine, path, tr: float | None = None, storage: str = "auto") -> str:
+    """Write a NIfTI on a NEW grid, deriving zooms from ``affine``.
 
     Used by the steps that resample onto a different grid (coregistration,
     normalization), where reusing the source header would carry the wrong voxel
     sizes. ``tr`` restores pixdim[4] on 4D output so the time step survives.
     """
-    data = np.asarray(data, dtype=np.float32)
-    img = nib.Nifti1Image(data, affine)
-    img.set_data_dtype(np.float32)
-    if data.ndim == 4 and tr and tr > 0:
+    arr = np.asarray(data, dtype=np.float32)
+    img = nib.Nifti1Image(arr, affine)
+    if storage == "float32" or not _compact_ok(arr):
+        img.set_data_dtype(np.float32)
+    else:
+        img.set_data_dtype(np.int16)
+        img.header["scl_slope"] = np.nan
+        img.header["scl_inter"] = np.nan
+    if arr.ndim == 4 and tr and tr > 0:
         zooms = tuple(float(z) for z in img.header.get_zooms()[:3]) + (float(tr),)
         img.header.set_zooms(zooms)
+    img.header.set_xyzt_units("mm", "sec")
     nib.save(img, str(path))
     return str(path)
 

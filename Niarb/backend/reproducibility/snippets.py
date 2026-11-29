@@ -516,6 +516,25 @@ def _denoise_build(input_path: str, params: dict) -> str:
     return denoise_snippet(input_path, params)
 
 
+def seed_map_snippet(input_path: str, params: dict) -> str:
+    """Seed sphere -> r / Fisher z / z-statistic maps (pipelines/seed_map.py)."""
+    seed = params.get("seed") or {}
+    centre = seed.get("centre_mni") or [0, -52, 18]
+    radius = params.get("radius_mm", seed.get("radius_mm", 6))
+    thr = params.get("r_threshold", 0.3)
+    return "\n".join(_hdr("seed-based connectivity map", "nibabel", "nilearn", "numpy") + [
+        "import os as _os, sys as _sys",
+        "_backend = _os.environ.get('NIARB_BACKEND_DIR') or globals().get('NIARB_BACKEND', '')",
+        "if _backend and _backend not in _sys.path:",
+        "    _sys.path.insert(0, _backend)",
+        "from pipelines.seed_map import seed_map, render_seed_figures",
+        f"res = seed_map({str(input_path)!r}, seed_mni={list(centre)!r}, radius_mm={radius!r},",
+        f"               r_threshold={thr!r}, output_dir='niarb_repro_out/seed_map')",
+        "print(res['stats'])   # n_eff, peak r, voxels at p<0.001 and FDR q<0.05",
+        "render_seed_figures(res, 'niarb_repro_out/seed_map', 'seed map')",
+    ])
+
+
 SNIPPET_BUILDERS = {
     "load_sample": load_snippet,
     "upload_file": load_snippet,
@@ -531,6 +550,7 @@ SNIPPET_BUILDERS = {
     "atlas_activated": atlas_activated_snippet,
     "bold_extract": bold_extract_snippet,
     "export": export_snippet,
+    "seed_map": seed_map_snippet,
 }
 
 #: Every ``kind`` the backend records as a data operation. Keeping this list

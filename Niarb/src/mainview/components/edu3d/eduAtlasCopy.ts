@@ -8,6 +8,8 @@
  * The text is about the *anatomy and the literature*, never about the user's
  * data — this page touches no scan at all.
  */
+import { bilingual } from '../../i18n';
+import { EDU_ATLASES_PL, NETWORK_NOTES_PL } from './eduAtlasCopy.pl';
 
 export interface AtlasOption {
   id: string;
@@ -26,7 +28,7 @@ export interface AtlasOption {
  * NatBrainLab (white-matter tracts) are left out on purpose: at this scale they
  * paint the cortex in confetti and teach nothing.
  */
-export const EDU_ATLASES: AtlasOption[] = [
+const EDU_ATLASES_EN: AtlasOption[] = [
   {
     id: 'yeo_7',
     label: 'Yeo 7 networks',
@@ -68,12 +70,13 @@ export const EDU_ATLASES: AtlasOption[] = [
       '— the level of detail FreeSurfer works at.',
   },
 ];
+export const EDU_ATLASES = bilingual(EDU_ATLASES_EN, EDU_ATLASES_PL);
 
 /**
  * What each Yeo network is, in one sentence a first-year can use.
  * Keyed by the exact label name the backend LUT returns.
  */
-export const NETWORK_NOTES: Record<string, string> = {
+const NETWORK_NOTES_EN: Record<string, string> = {
   // Yeo 7
   Visual:
     'Occipital cortex around the calcarine sulcus. The most reproducible network ' +
@@ -103,6 +106,7 @@ export const NETWORK_NOTES: Record<string, string> = {
   'Visual Peripheral': 'The peripheral-field half, further forward along the calcarine.',
   'Temporal Parietal': 'The temporoparietal junction — where attention and social cognition overlap.',
 };
+export const NETWORK_NOTES = bilingual(NETWORK_NOTES_EN, NETWORK_NOTES_PL);
 
 /** The note for a LUT name, falling back to the parent network for Yeo-17. */
 export function networkNote(name: string): string | null {

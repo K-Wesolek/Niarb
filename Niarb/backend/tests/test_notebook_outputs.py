@@ -165,6 +165,8 @@ _SAMPLE_PARAMS = {
     "bold_extract": {"atlas_id": "aal", "timepoint": None,
                      "atlas_path": "/atlases/aal.nii.gz"},
     "export": {"format": "html", "output_path": "/exports/report.html"},
+    "seed_map": {"seed": {"centre_mni": [0, -52, 18], "radius_mm": 6}, "radius_mm": 6,
+                 "r_threshold": 0.3},
 }
 
 #: Packages a snippet may legitimately claim to have used.

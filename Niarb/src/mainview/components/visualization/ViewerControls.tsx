@@ -1,6 +1,7 @@
 import { Crosshair, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { Tooltip } from '../common/Tooltip';
+import { t } from '../../i18n';
 
 /** How the viewer cuts through the brain. 'all' is MRIcroGL's three-up view. */
 export type SliceView = 'all' | 'axial' | 'sagittal' | 'coronal';
@@ -21,22 +22,22 @@ export function ViewerControls() {
     <div className="bg-surface-2 border border-line rounded-xl p-3 space-y-4">
       <h3 className="font-semibold text-ink text-sm flex items-center gap-2">
         <SlidersHorizontal size={15} />
-        Viewer
+        {t('Viewer')}
       </h3>
 
       {/* Slice view */}
       <div>
         <label className="text-xs font-medium text-ink mb-1.5 flex items-center gap-1">
-          Slices
-          <Tooltip content="All three at once, or a single orientation filling the panel. Axial = from above, Sagittal = from the side, Coronal = from the front." />
+          {t('Slices')}
+          <Tooltip content={t('All three at once, or a single orientation filling the panel. Axial = from above, Sagittal = from the side, Coronal = from the front.')} />
         </label>
         <div className="grid grid-cols-4 gap-1.5">
           {(
             [
-              { axis: 'all', label: 'All' },
-              { axis: 'axial', label: 'Ax' },
-              { axis: 'sagittal', label: 'Sag' },
-              { axis: 'coronal', label: 'Cor' },
+              { axis: 'all', label: t('All') },
+              { axis: 'axial', label: t('Ax') },
+              { axis: 'sagittal', label: t('Sag') },
+              { axis: 'coronal', label: t('Cor') },
             ] as Array<{ axis: SliceView; label: string }>
           ).map(({ axis, label }) => (
             <button
@@ -44,7 +45,7 @@ export function ViewerControls() {
               onClick={() => updateViewerState({ sliceView: axis })}
               className={`px-1 py-1.5 text-xs rounded-lg transition-colors ${
                 (viewerState.sliceView ?? 'all') === axis
-                  ? 'bg-accent text-white'
+                  ? 'bg-accent text-on-accent'
                   : 'bg-surface-3 text-ink hover:bg-surface-3'
               }`}
             >
@@ -62,12 +63,11 @@ export function ViewerControls() {
           className="w-4 h-4 text-accent rounded focus:ring-accent"
         />
         <Crosshair size={14} className="text-ink-muted" />
-        <span className="text-xs text-ink">Show crosshair</span>
+        <span className="text-xs text-ink">{t('Show crosshair')}</span>
       </label>
 
-      <p className="text-[10px] text-ink-muted leading-snug">
-        Colour, opacity and threshold belong to each layer — open a layer in the
-        Layers panel above to change them.
+      <p className="text-[11px] text-ink-muted leading-snug">
+        {t('Colour, opacity and threshold belong to each layer — open a layer in the Layers panel above to change them.')}
       </p>
 
       <button
@@ -81,7 +81,7 @@ export function ViewerControls() {
         className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs text-ink-muted bg-surface-3 rounded-lg hover:bg-surface-3 transition-colors"
       >
         <RotateCcw size={13} />
-        Reset
+        {t('Reset')}
       </button>
     </div>
   );

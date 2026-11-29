@@ -3,6 +3,8 @@
  * (backend/qc/steps.py). Shown in each step's quality-check box, so a student
  * never has to guess what "nmi_gain_pct" or "std DVARS" is.
  */
+import { bilingual } from '../../i18n';
+import { QC_METRIC_GLOSSARY_PL, QC_PLOT_GLOSSARY_PL } from './qcGlossary.pl';
 
 export interface GlossaryEntry {
   label: string;
@@ -11,7 +13,7 @@ export interface GlossaryEntry {
   reading?: string;
 }
 
-export const QC_METRIC_GLOSSARY: Record<string, GlossaryEntry> = {
+const QC_METRIC_GLOSSARY_EN: Record<string, GlossaryEntry> = {
   snr: {
     label: 'SNR',
     meaning: 'Signal-to-noise ratio: mean brain intensity divided by the spread of the background.',
@@ -161,7 +163,9 @@ export const QC_METRIC_GLOSSARY: Record<string, GlossaryEntry> = {
   source: { label: 'Source', meaning: 'Where the numbers come from — recomputed by the check itself, independent of the step.' },
 };
 
-export const QC_PLOT_GLOSSARY: Record<string, string> = {
+export const QC_METRIC_GLOSSARY = bilingual(QC_METRIC_GLOSSARY_EN, QC_METRIC_GLOSSARY_PL);
+
+const QC_PLOT_GLOSSARY_EN: Record<string, string> = {
   mean_volume: 'The average of all volumes — the anatomy you are working with.',
   tsnr_map: 'tSNR per voxel: bright = stable signal, dark = noisy.',
   global_signal: 'Mean brain intensity over time; jumps mark bad volumes.',
@@ -189,6 +193,7 @@ export const QC_PLOT_GLOSSARY: Record<string, string> = {
   power_spectrum: 'Frequency content before and after the band-pass filter.',
   variance_explained: 'How much variance each removed component accounted for.',
 };
+export const QC_PLOT_GLOSSARY = bilingual(QC_PLOT_GLOSSARY_EN, QC_PLOT_GLOSSARY_PL);
 
 /** Fallback label for a metric the glossary does not know yet. */
 export function metricLabel(key: string): string {

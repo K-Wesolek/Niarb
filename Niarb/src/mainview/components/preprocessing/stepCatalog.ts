@@ -1,4 +1,6 @@
 import type { PreprocessingStep } from '../../types';
+import { bilingual } from '../../i18n';
+import { PREPROCESSING_STEPS_PL } from './stepCatalog.pl';
 
 export interface StepParamConfig {
   key: string;
@@ -43,7 +45,7 @@ export interface StepConfig {
  * Coregistration + Normalization, and gated to `not_applicable` in the
  * registry so old sessions replay as an honest skip).
  */
-export const PREPROCESSING_STEPS: StepConfig[] = [
+const PREPROCESSING_STEPS_EN: StepConfig[] = [
   {
     id: 'quality_check',
     name: 'Quality Check',
@@ -408,3 +410,5 @@ export const PREPROCESSING_STEPS: StepConfig[] = [
     ],
   },
 ];
+
+export const PREPROCESSING_STEPS = bilingual(PREPROCESSING_STEPS_EN, PREPROCESSING_STEPS_PL);

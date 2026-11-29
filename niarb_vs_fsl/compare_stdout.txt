@@ -1,0 +1,26 @@
+PASS            brain_extraction  Dice(mask Niarb, mask BET)                              N=0.9526  F=(ref)  
+PASS            brain_extraction  brain volume [ml]                                       N=1295  F=1380  diff -6.1%
+INFO            segmentation      Dice CSF                                                N=0.6715  F=(ref)  
+INFO            segmentation      CSF volume [ml] (sum of PVE/prob)                       N=164  F=249.3  diff -34.2%
+PASS            segmentation      Dice GM                                                 N=0.8115  F=(ref)  
+INFO            segmentation      GM volume [ml] (sum of PVE/prob)                        N=697.6  F=573.6  diff +21.6%
+PASS            segmentation      Dice WM                                                 N=0.8387  F=(ref)  
+INFO            segmentation      WM volume [ml] (sum of PVE/prob)                        N=433.6  F=556.6  diff -22.1%
+PASS            segmentation      volume order (largest→smallest)                         N=GM>WM>CSF  F=GM>WM>CSF  
+INFO            bias_field        CV of WM intensity, before (raw T1)                     N=0.07297  F=0.07297  common eroded WM core, 234269 voxels
+PASS            bias_field        CV of WM intensity, after                               N=0.0598  F=0.03853  Niarb +18.0% / FSL +47.2% reduction
+PASS            normalisation     r with template [FSL MNI152 (6th gen)]                  N=0.5597  F=0.5516  before: Niarb 0.225 / FSL 0.227
+INFO            normalisation     Dice brain vs template mask [FSL MNI152 (6th gen)]      N=0.9708  F=0.951  before: Niarb 0.763 / FSL 0.777
+PASS            normalisation     r with template [Niarb MNI152 (nilearn 2009)]           N=0.5351  F=0.5015  before: Niarb 0.211 / FSL 0.211
+INFO            normalisation     Dice brain vs template mask [Niarb MNI152 (nilearn 2009 N=0.9935  F=0.9578  before: Niarb 0.758 / FSL 0.771
+PASS            realignment       Pearson r of FD time series (Power, r=50 mm)            N=0.9382  F=(ref)  Niarb ref = mean volume, MCFLIRT ref = middle volume
+INFO            realignment       mean FD [mm]                                            N=0.2544  F=0.1893  
+FAIL            realignment       volumes with FD > 0.5 mm                                N=11: [25, 79, 113, 170, 172, 182, 186, 188, 197, 291, 293]  F=2: [291, 293]  Jaccard 0.18
+INFO            realignment       |r| per motion parameter (tx,ty,tz,rx,ry,rz)            N=0.93, 0.91, 0.96, 0.47, 0.83, 0.63  F=—  
+INFO            qc_outliers       r FD trace (Niarb vs fsl_motion_outliers --fd)          N=0.9382  F=(ref)  
+FAIL            qc_outliers       FD>0.5 flagged volumes                                  N=11: [25, 79, 113, 170, 172, 182, 186, 188, 197, 291, 293]  F=2: [291, 293]  Jaccard 0.18
+INFO            qc_outliers       r DVARS trace (Niarb std-DVARS vs FSL DVARS)            N=0.9465  F=(ref)  different normalisation; shape comparable, values not
+NOT COMPARABLE  qc_outliers       DVARS flagged volumes                                   N=3: [291, 292, 293]  F=7: [113, 172, 184, 192, 291, 292, 293]  Jaccard 0.43; Niarb thr stdDVARS>1.5 (×median), FSL thr P75+1.5·IQR = 39.9
+INFO            qc_outliers       total scrubbed volumes (FD ∪ DVARS)                     N=12  F=7  Jaccard 0.36
+INFO            smoothing         estimated FWHM before [mm] (3dFWHMx ACF, detrended)     N=3.858  F=3.971  
+PASS            smoothing         estimated FWHM after 6 mm kernel [mm]                   N=11.85  F=11.81  √(before²+6²) = 7.13 / 7.20
