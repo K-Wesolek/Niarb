@@ -11,7 +11,21 @@ It does not try to replace FSL. Its job is to make the process easy to follow.
 
 ---
 
-## Quick start
+## Install (Debian / Ubuntu)
+
+Download `niarb_1.0.0_amd64.deb` from
+[Releases](https://github.com/K-Wesolek/Niarb/releases/latest) and install it:
+
+```bash
+sudo apt install ./niarb_1.0.0_amd64.deb   # the ./ makes apt also pull in GTK, NSS, ...
+niarb                                      # or open "Niarb" from the application menu
+```
+
+Python, all libraries, atlases and sample data are bundled, so nothing is downloaded at
+runtime. The download is ~265 MB and it takes ~950 MB once installed. Uninstall with
+`sudo apt remove niarb`.
+
+## Run from source
 
 ```bash
 cd Niarb
@@ -19,15 +33,8 @@ cd Niarb
 ./niarb --install    # optional: add Niarb to the application menu
 ```
 
-If you just want to run it, use the single-file Linux build. It needs no Python and no
-network:
-
-```bash
-./Niarb/dist-appimage/Niarb-x86_64.AppImage
-```
-
 The first-time setup (Python 3.10 venv + `bun install`), the dev mode with hot reload and the
-AppImage build are covered in [`Niarb/README.md`](Niarb/README.md).
+`.deb` / AppImage builds are covered in [`Niarb/README.md`](Niarb/README.md).
 
 ---
 

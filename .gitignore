@@ -93,3 +93,9 @@ dist-appimage/
 # dane obrazowe - za duże na GitHuba
 *.nii
 *.nii.gz
+
+# notatki robocze - tylko lokalnie
+/code_review.md
+/design_review.md
+/optional_improvements.md
+/podsumowanie_october13.md
